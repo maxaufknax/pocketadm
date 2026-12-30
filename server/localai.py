@@ -82,8 +82,9 @@ async def _probe(base: str) -> str | None:
 
 async def base_url(force: bool = False) -> str | None:
     """Where Ollama answers, or None. Probes candidates concurrently and caches
-    the winner (fastest to respond) for a short while."""
-    if not force and _cache["base"] and time.time() - _cache["time"] < _CACHE_TTL:
+    the answer for a short while. "Nowhere" is an answer too: finding it out
+    takes the full timeout, and most servers have no Ollama."""
+    if not force and time.time() - _cache["time"] < _CACHE_TTL:
         return _cache["base"]
     tasks = [asyncio.ensure_future(_probe(b)) for b in candidates()]
     found = None

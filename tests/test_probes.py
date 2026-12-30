@@ -100,3 +100,25 @@ def test_reasons_read_like_a_visitor_would_say_them():
                                     "'pocketadm.com'")) == "the certificate is for a different name"
     assert probes._reason(TimeoutError("timed out")) == "no answer within 10 seconds"
     assert probes._reason(OSError("[Errno -2] Name or service not known")) == "the name does not resolve"
+
+
+def test_no_local_ai_is_remembered(monkeypatch):
+    """Without Ollama every probe runs into its timeout; asking once must do."""
+    import asyncio
+    from server import localai
+    asked = []
+
+    async def nobody(base):
+        asked.append(base)
+
+    monkeypatch.setattr(localai, "_probe", nobody)
+    monkeypatch.setattr(localai, "candidates", lambda: ["http://a", "http://b"])
+    monkeypatch.setattr(localai, "_cache", {"base": None, "time": 0.0})
+
+    async def ask():
+        assert await localai.base_url() is None
+        assert await localai.base_url() is None
+        assert len(asked) == 2
+        await localai.base_url(force=True)
+        assert len(asked) == 4
+    asyncio.run(ask())

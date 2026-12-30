@@ -175,7 +175,7 @@
           <button data-mode="agent" class="active">Agent</button>
           <button data-mode="auto">Auto</button>
         </div>
-        <select id="chat-model" class="select mini" title="model"></select>
+        <select id="chat-model" class="select mini" title="model" aria-label="Model" disabled><option value="">Loading models…</option></select>
         <button id="chat-workspace-btn" class="btn small ws-btn iconled" title="working folder"><span data-icon="folder"></span> <span id="ws-label">…</span></button>
         <button id="chat-thinking" class="btn small iconled" title="extended thinking effort"><span data-icon="brain"></span><span id="thinking-label"></span></button>
       </div>
@@ -392,7 +392,7 @@
         <div id="ai-accounts"><div class="muted">Loading accounts…</div></div>
         <hr class="sep">
         <label>Default model
-          <select id="ai-default-model" class="select wide"></select>
+          <select id="ai-default-model" class="select wide" disabled><option value="">Loading models…</option></select>
         </label>
         <details class="adv-fold">
           <summary>Advanced: enter API keys directly</summary>

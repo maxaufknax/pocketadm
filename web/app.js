@@ -335,6 +335,7 @@ function openInstruct(prefill = "", context = "") {
   };
   populateModels().then(() => {
     modelSel.innerHTML = $("#chat-model").innerHTML;
+    modelSel.disabled = $("#chat-model").disabled;
     if (state.chatModel) modelSel.value = state.chatModel;
     fillThink();
   });
@@ -1859,6 +1860,14 @@ let vibeControlsReady = false;
 // time a session snapshot arrives — keeps the displayed model in sync with the
 // session's actual model. Re-runnable when local models change.
 let modelsReady = false;
+/* A list without a model says so instead of being an empty box. */
+function noModelYet(sel) {
+  const some = !!sel.options.length;
+  if (!some) sel.append(el("option", { value: "" }, "No AI connected"));
+  sel.disabled = !some;
+  return some;
+}
+
 async function populateModels() {
   if (modelsReady) return;
   try {
@@ -1882,7 +1891,7 @@ async function populateModels() {
       addGroup(label, p.models.filter((m) => !m.free));
     }
     state.defaultModel = def.provider ? `${def.provider}|${def.model}` : "";
-    modelsReady = true;
+    modelsReady = noModelYet(sel);       // without one, look again next time
     if (!state.chatModel) {
       const prefs = loadChatPrefs();
       const has = (v) => v && [...sel.options].some((o) => o.value === v);
@@ -1890,11 +1899,13 @@ async function populateModels() {
         (sel.options[0] && sel.options[0].value) || "";
     }
     syncModelSelect();
-  } catch {}
+  } catch {
+    $("#chat-model").replaceChildren(el("option", { value: "" }, "Models did not load"));
+  }
 }
 
 async function initVibeControls() {
-  if (vibeControlsReady) return;
+  if (vibeControlsReady) return populateModels();
   vibeControlsReady = true;
   const prefs = loadChatPrefs();
   if (prefs.mode) setChatMode(prefs.mode);
@@ -1995,6 +2006,7 @@ function syncModelSelect() {
   if (!sel || !sel.options.length || !state.chatModel) return;
   if (![...sel.options].some((o) => o.value === state.chatModel)) {
     const [prov, ...rest] = state.chatModel.split("|");
+    if (sel.disabled) { sel.replaceChildren(); sel.disabled = false; }
     sel.append(el("option", { value: state.chatModel }, `${rest.join("|")} (${prov})`));
   }
   sel.value = state.chatModel;
@@ -2056,7 +2068,7 @@ function renderWelcome() {
     // just a label: the keys live under Settings → AI providers.
     wrap.append(el("button", { class: "warn", id: "vibe-no-ai",
       onclick: () => { showView("settings"); selectSettingsGroup("ai"); } },
-      "No AI key configured yet — add one under Settings → AI"));
+      "Connect an AI to start: a subscription you already have, or an API key"));
   }
   return wrap;
 }
@@ -3201,6 +3213,9 @@ function submitChat() {
     input.value = ""; fitComposer();
     return;
   }
+  if (!state.aiConfigured && !state.chatModel) {        // the words stay in the box
+    return toast("No AI is connected yet", { action: { label: "Connect one", run: () => { localStorage.setItem(SETTINGS_KEY, "ai"); pushSettings(); } } });
+  }
   input.value = ""; fitComposer();
   hap("light");
   if (state.pendingRewind != null) {
@@ -4225,6 +4240,7 @@ function selectSettingsGroup(id) {
   const view = $("#view-settings");
   if (view) view.scrollTop = 0;
   if (state.view === "settings") nav.at("settings", id, { replace: true });
+  if (settingsLoaded.size) loadSettingsGroup(id);       // the first one comes with loadSettings
 }
 
 function buildSettingsNav() {
@@ -4293,38 +4309,46 @@ async function loadSettings() {
     $("#report-auto").checked = me.report_config.auto;
     $("#report-interval").value = String(me.report_config.interval_min);
     $("#app-version").textContent = me.version ? "v" + me.version : "";
-    loadCatalogSetting();
-    // default model selector
-    const sel = $("#ai-default-model");
-    sel.innerHTML = "";
-    try {
-      const { providers, default: def } = await api("/ai/models");
-      for (const p of providers) {
-        const og = el("optgroup", { label: p.provider });
-        for (const m of p.models) og.append(el("option", { value: `${p.provider}|${m.id}` }, m.name || m.id));
-        sel.append(og);
-      }
-      const wanted = `${def.provider}|${def.model}`;
-      if ([...sel.options].some((o) => o.value === wanted)) sel.value = wanted;
-    } catch {}
-    // agent instructions + memory
-    api("/agent/instructions").then((r) => { $("#agent-instructions").value = r.instructions || ""; }).catch(() => {});
-    api("/agent/memory").then((r) => { $("#agent-memory").value = r.memory; }).catch(() => {});
-    loadNotes();
-    loadAIAccounts();
-    loadToolToggles();
-    loadServerIdentity();
-    loadUsers();
-    loadUsage();
-    loadLocalAI();
-    renderThemeGrid();
-    renderSecurity();
-    loadLoops();
-    loadIntegrations();
-    loadAutonomy();
-    loadPermissions();
-    loadServerKnowledge();
-  } catch {}
+    settingsLoaded.clear();
+    loadSettingsGroup(localStorage.getItem(SETTINGS_KEY));
+  } catch (e) { failed("The settings did not load", e); }
+}
+
+/* Each group asks the server for its own things when it is first shown. */
+const settingsLoaded = new Set();
+const SETTINGS_LOADERS = {
+  server: () => [loadServerIdentity(), loadUsers()],
+  security: () => [renderSecurity()],
+  ai: () => [loadAIAccounts(), loadDefaultModel(), loadUsage(), loadLocalAI()],
+  agent: () => [loadAgentTexts(), loadNotes(), loadToolToggles(), loadAutonomy(), loadPermissions(), loadServerKnowledge()],
+  automation: () => [loadLoops(), loadIntegrations(), loadCatalogSetting()],
+  look: () => [renderThemeGrid()],
+};
+function loadSettingsGroup(id) {
+  if (!SETTINGS_LOADERS[id]) id = "server";
+  if (settingsLoaded.has(id) || !state.me) return;
+  settingsLoaded.add(id);
+  SETTINGS_LOADERS[id]();
+}
+
+async function loadDefaultModel() {
+  const sel = $("#ai-default-model");
+  try {
+    const { providers, default: def } = await api("/ai/models");
+    sel.replaceChildren(...providers.map((p) => el("optgroup", { label: p.provider },
+      ...p.models.map((m) => el("option", { value: `${p.provider}|${m.id}` }, m.name || m.id)))));
+    noModelYet(sel);
+    const wanted = `${def.provider}|${def.model}`;
+    if ([...sel.options].some((o) => o.value === wanted)) sel.value = wanted;
+  } catch (e) {
+    sel.replaceChildren(el("option", { value: "" }, "Models did not load"));
+    failed("The models did not load", e);
+  }
+}
+
+function loadAgentTexts() {
+  api("/agent/instructions").then((r) => { $("#agent-instructions").value = r.instructions || ""; }).catch(() => {});
+  api("/agent/memory").then((r) => { $("#agent-memory").value = r.memory; }).catch(() => {});
 }
 
 $$("#autonomy-seg button").forEach((b) => b.addEventListener("click", () => {
@@ -4811,8 +4835,9 @@ $("#ai-save").addEventListener("click", async () => {
       }),
     });
     for (const p of ["anthropic", "openrouter", "openai", "mistral"]) $("#key-" + p).value = "";
-    vibeControlsReady = false;
+    vibeControlsReady = modelsReady = false;
     await loadSettings();
+    populateModels();
     state.aiConfigured = state.me.ai_configured;
     $("#vibe-no-ai")?.classList.toggle("hidden", state.aiConfigured);
   } catch (e) { $("#ai-status").textContent = "✕ " + e.message; }
