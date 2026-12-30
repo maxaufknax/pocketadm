@@ -191,10 +191,11 @@ def test_require_auth_accepts_valid_bearer(clean_settings):
     assert auth.require_auth(req) is None  # no exception == authorised
 
 
-def test_require_auth_accepts_token_query_param(clean_settings):
-    token = auth.issue_token()
-    req = _fake_request(query={"token": token})
-    assert auth.require_auth(req) is None
+def test_require_auth_refuses_a_token_in_the_address(clean_settings):
+    """It would be copied into proxy logs and browser histories."""
+    req = _fake_request(query={"token": auth.issue_token()})
+    with pytest.raises(HTTPException):
+        auth.require_auth(req)
 
 
 def test_require_auth_rejects_missing_token(clean_settings):

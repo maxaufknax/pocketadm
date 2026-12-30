@@ -170,6 +170,7 @@ async def stream(categories: list[str] | None = None):
 
 _AUDIT_CATEGORY = {
     "login": "security", "login_failed": "security", "logout_all": "security",
+    "logout": "security", "device_end": "security",
     "password_change": "security", "2fa_enable": "security", "2fa_disable": "security",
     "exposure_ack": "security", "pair_new": "security", "pair_claim": "security",
     "user_password": "security", "user_lock": "security", "user_admin": "security",
@@ -180,6 +181,7 @@ _AUDIT_CATEGORY = {
 }
 _AUDIT_TITLES = {
     "login": "Signed in to PocketADM", "login_failed": "Failed PocketADM sign-in",
+    "logout": "Signed out of PocketADM", "device_end": "Signed a device out",
     "logout_all": "Signed out every other device", "password_change": "PocketADM password changed",
     "2fa_enable": "Two-factor turned on", "2fa_disable": "Two-factor turned off",
     "pair_new": "Pairing code created", "pair_claim": "A new device was paired",
@@ -367,13 +369,13 @@ _failed = FailedLogins()
 
 def parse_auth(line: str) -> dict | None:
     t, rest = _stamp(line)
-    m = re.search(r"sshd\[\d+\]: Accepted (\w+) for (\S+) from (\S+)", rest)
+    m = re.search(r"sshd(?:-session)?\[\d+\]: Accepted (\w+) for (\S+) from (\S+)", rest)
     if m:
         method, user, ip = m.groups()
         return {"category": "security", "kind": "ssh.login", "t": t,
                 "title": f"{user} logged in over SSH", "detail": f"from {ip} ({method})",
                 "severity": "info", "target": user}
-    m = re.search(r"sshd\[\d+\]: (?:Failed \w+ for (?:invalid user )?(\S+)|Invalid user (\S+)) from (\S+)", rest)
+    m = re.search(r"sshd(?:-session)?\[\d+\]: (?:Failed \w+ for (?:invalid user )?(\S+)|Invalid user (\S+)) from (\S+)", rest)
     if m:
         user = m.group(1) or m.group(2) or ""
         _failed.add(m.group(3), user, t)

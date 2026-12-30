@@ -19,7 +19,9 @@ _TRIM_AT = 6000
 ACTIONS = {
     "login":            ("🔓", "Signed in"),
     "login_failed":     ("⛔", "Failed sign-in"),
+    "logout":           ("🚪", "Signed out"),
     "logout_all":       ("🚪", "Signed out all sessions"),
+    "device_end":       ("🚪", "Device signed out"),
     "password_change":  ("🔑", "Password changed"),
     "user_password":    ("🔑", "User password changed"),
     "user_lock":        ("🔒", "User account locked"),

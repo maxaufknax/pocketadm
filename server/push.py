@@ -72,7 +72,7 @@ def status() -> dict:
 
 
 def register(relay_id: str, name: str = "", platform: str = "ios", min_importance: str = "info",
-             assistant: bool = True, preview: bool = True) -> dict:
+             assistant: bool = True, preview: bool = True, device_sid: str = "") -> dict:
     """Add a phone, or update it when it is already known (same relay id)."""
     relay_id = (relay_id or "").strip()
     if not _RELAY_ID.match(relay_id):
@@ -85,6 +85,8 @@ def register(relay_id: str, name: str = "", platform: str = "ios", min_importanc
     device.update(name=(name or "iPhone").strip()[:60], platform=platform[:12] or "ios",
                   min=min_importance if min_importance in IMPORTANCE else "info",
                   assistant=bool(assistant), preview=bool(preview))
+    if device_sid:
+        device["device"] = device_sid
     _save(items)
     return _public(device)
 
@@ -103,6 +105,19 @@ def update(device_id: str, **changes) -> dict | None:
         device["name"] = str(changes["name"]).strip()[:60]
     _save(items)
     return _public(device)
+
+
+def registered() -> list[dict]:
+    """The phones as stored, with the sign-in each belongs to."""
+    return _load()
+
+
+def forget(sid: str) -> None:
+    """A device was signed out: it hears nothing from this server any more."""
+    items = _load()
+    kept = [d for d in items if d.get("device") != sid]
+    if len(kept) != len(items):
+        _save(kept)
 
 
 def remove(device_id: str = "", relay_id: str = "") -> bool:

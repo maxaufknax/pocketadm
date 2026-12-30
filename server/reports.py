@@ -5,13 +5,14 @@ Every check returns:
   {id, title, icon, status: ok|warn|crit|info, summary, details?, recommendation?}
 """
 import asyncio
+import glob
 import json
 import os
 import re
 import time
 from pathlib import Path
 
-from . import ai, config, dockerapi, permissions, store, sysinfo, tasks, updates
+from . import ai, audit, config, dockerapi, permissions, store, sysinfo, tasks, updates
 
 REPORTS_DIR = config.DATA_DIR / "reports"
 REPORTS_DIR.mkdir(exist_ok=True)
@@ -120,44 +121,85 @@ async def check_network() -> list[dict]:
                    "through your reverse proxy.")]
 
 
-async def check_ssh() -> list[dict]:
-    path = Path(HOST + "/etc/ssh/sshd_config")
-    if not path.exists():
-        return [_check("ssh", "SSH hardening", "🔒", "info", "sshd_config not readable")]
-    out = []
+def sshd_settings(host: str = HOST) -> dict | None:
+    """What sshd really goes by, or None when its configuration is unreadable.
+
+    For every setting the *first* value counts, and the files in sshd_config.d
+    are read where the Include line stands — at the very top on Debian and
+    Ubuntu, so they win over the main file. Settings inside Match blocks apply
+    to some logins only; those that allow passwords are reported separately."""
+    values: dict[str, str] = {}
+    info = {"values": values, "drop_ins": False, "match_passwords": ""}
+
+    def read(path: Path, depth: int) -> None:
+        where = ""
+        for line in path.read_text(errors="replace").splitlines():
+            words = line.split("#", 1)[0].replace("=", " ", 1).split()
+            if len(words) < 2:
+                continue
+            key, value = words[0].lower(), words[1].strip('"').lower()
+            if key == "match":
+                where = " ".join(words[1:])
+                if where.lower() == "all":
+                    where = ""
+            elif key == "include" and depth < 4:
+                for pattern in words[1:]:
+                    pattern = pattern if pattern.startswith("/") else "/etc/ssh/" + pattern
+                    if not where and not values and pattern.startswith("/etc/ssh/sshd_config.d/"):
+                        info["drop_ins"] = True
+                    for found in sorted(glob.glob(host + pattern)):
+                        try:
+                            read(Path(found), depth + 1)
+                        except OSError:
+                            continue
+            elif where:
+                if key == "passwordauthentication" and value == "yes":
+                    info["match_passwords"] = where
+            else:
+                values.setdefault(key, value)
+
     try:
-        text = path.read_text()
-        extra = Path(HOST + "/etc/ssh/sshd_config.d")
-        if extra.is_dir():
-            for f in sorted(extra.glob("*.conf")):
-                try:
-                    text += "\n" + f.read_text()
-                except OSError:
-                    pass
+        read(Path(host + "/etc/ssh/sshd_config"), 0)
+    except OSError:
+        return None
+    return info
 
-        def effective(directive: str) -> str:
-            vals = re.findall(rf"^\s*{directive}\s+(\S+)", text, re.M | re.I)
-            return vals[-1].lower() if vals else ""
 
-        root = effective("PermitRootLogin")
-        pw = effective("PasswordAuthentication")
-        if root in ("yes", ""):
-            out.append(_check("ssh-root", "SSH root login", "🔒",
-                              "crit" if root == "yes" else "warn",
-                              f"PermitRootLogin is {'yes' if root == 'yes' else 'not set (defaults may allow it)'}",
-                              recommendation="Set `PermitRootLogin no` (or `prohibit-password`) "
-                                             "in /etc/ssh/sshd_config."))
-        else:
-            out.append(_check("ssh-root", "SSH root login", "🔒", "ok", f"PermitRootLogin {root}"))
-        if pw == "yes" or pw == "":
-            out.append(_check("ssh-pw", "SSH password auth", "🔑",
-                              "warn",
-                              "Password authentication " + ("enabled" if pw == "yes" else "not explicitly disabled"),
-                              recommendation="Use SSH keys and set `PasswordAuthentication no`."))
-        else:
-            out.append(_check("ssh-pw", "SSH password auth", "🔑", "ok", "disabled (keys only)"))
-    except OSError as e:
-        out.append(_check("ssh", "SSH hardening", "🔒", "info", f"not readable: {e}"))
+def _sshd_fix(info: dict, setting: str) -> str:
+    """A command that makes `setting` count: in front of everything that already
+    sets it, checked before sshd reads it."""
+    key = setting.split()[0]
+    if info["drop_ins"]:
+        change = (f"echo '{setting}' | sudo tee /etc/ssh/sshd_config.d/00-{key.lower()}.conf")
+    else:
+        change = f"sudo sed -i '1i {setting}' /etc/ssh/sshd_config"
+    return f"{change} && sudo sshd -t && (sudo systemctl reload ssh || sudo systemctl reload sshd)"
+
+
+async def check_ssh() -> list[dict]:
+    info = sshd_settings()
+    if info is None:
+        return [_check("ssh", "SSH hardening", "🔒", "info", "sshd_config not readable")]
+    values = info["values"]
+    out = []
+    root = values.get("permitrootlogin", "prohibit-password")       # sshd's own default
+    if root == "yes":
+        out.append(_check("ssh-root", "SSH root login", "🔒", "crit", "root may log in with a password",
+                          recommendation="Set `PermitRootLogin no` (or `prohibit-password`)."))
+        out[-1]["fix"] = _sshd_fix(info, "PermitRootLogin no")
+    else:
+        out.append(_check("ssh-root", "SSH root login", "🔒", "ok",
+                          "off" if root == "no" else "with a key only"))
+    passwords = values.get("passwordauthentication", "yes") == "yes"
+    if passwords or info["match_passwords"]:
+        out.append(_check("ssh-pw", "SSH password auth", "🔑", "warn",
+                          "Passwords are accepted" if passwords else
+                          f"Passwords are accepted for some logins (Match {info['match_passwords']})",
+                          recommendation="Use SSH keys and set `PasswordAuthentication no`."))
+        if passwords:
+            out[-1]["fix"] = _sshd_fix(info, "PasswordAuthentication no")
+    else:
+        out.append(_check("ssh-pw", "SSH password auth", "🔑", "ok", "disabled (keys only)"))
     return out
 
 
@@ -285,25 +327,17 @@ async def check_app_security() -> list[dict]:
                           recommendation="This app can start/stop anything on your server — "
                                          "add a second factor under More → Security."))
     try:
-        audit_file = config.DATA_DIR / "audit.jsonl"
-        if audit_file.exists():
-            cutoff = time.time() - 24 * 3600
-            failed = 0
-            for line in audit_file.read_text().splitlines()[-2000:]:
-                try:
-                    e = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if e.get("action") == "login_failed" and e.get("time", 0) > cutoff:
-                    failed += 1
-            if failed:
-                out.append(_check("app-logins", "Failed PocketADM logins", "🚪",
-                                  "warn" if failed >= 10 else "info",
-                                  f"{failed} failed sign-in attempt{'s' if failed != 1 else ''} "
-                                  f"in the last 24 h",
-                                  recommendation="If that wasn't you, make sure the app is not "
-                                                 "exposed to the internet without protection, and "
-                                                 "consider 2FA." if failed >= 10 else None))
+        cutoff = time.time() - 24 * 3600
+        events = audit.recent(500, action="login_failed")["events"]
+        failed = sum(1 for e in events if e.get("t", 0) > cutoff)
+        if failed:
+            out.append(_check("app-logins", "Failed PocketADM logins", "🚪",
+                              "warn" if failed >= 10 else "info",
+                              f"{failed} failed sign-in attempt{'s' if failed != 1 else ''} "
+                              f"in the last 24 h",
+                              recommendation="If that wasn't you, make sure the app is not "
+                                             "exposed to the internet without protection, and "
+                                             "consider 2FA." if failed >= 10 else None))
     except Exception:
         pass
     return out
@@ -503,13 +537,12 @@ def _actions(check: dict) -> list[dict]:
     elif cid in ("unhealthy", "restart-loop", "restarts", "load"):
         acts.append({"kind": "open", "target": "containers", "label": "Open containers"})
     elif cid == "ssh-root":
-        acts.append({"kind": "copy", "label": "Copy the fix",
-                     "command": "sudo sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin no/' "
-                                "/etc/ssh/sshd_config && sudo systemctl reload ssh"})
+        if check.get("fix"):
+            acts.append({"kind": "copy", "label": "Copy the fix", "command": check["fix"]})
     elif cid == "ssh-pw":
-        acts.append({"kind": "copy", "label": "Copy the fix (check your SSH key first)",
-                     "command": "sudo sed -i 's/^#\\?PasswordAuthentication.*/PasswordAuthentication no/' "
-                                "/etc/ssh/sshd_config && sudo systemctl reload ssh"})
+        if check.get("fix"):
+            acts.append({"kind": "copy", "label": "Copy the fix (check your SSH key first)",
+                         "command": check["fix"]})
     elif cid == "docker-images":
         acts.append({"kind": "job", "job": "prune_images", "label": "Remove unused images"})
     elif cid in ("app-2fa",):
@@ -582,7 +615,8 @@ def decorate(report: dict) -> dict:
               for s in ("ok", "info", "warn", "crit")}
     report["counts"] = counts
     report["score"] = "crit" if counts["crit"] else "warn" if counts["warn"] else "ok"
-    report["points"] = _score(counts)
+    accepted = sum(1 for c in report.get("checks", []) if c.get("muted"))
+    report["points"] = _score({**counts, "info": counts["info"] - accepted})
     report["muted_count"] = sum(1 for c in report.get("checks", []) if c.get("muted"))
     return report
 

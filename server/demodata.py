@@ -246,6 +246,18 @@ def seed_files() -> None:
     marker.write_text("1")
 
 
+def devices() -> list[dict]:
+    """A few signed-in devices for the settings page of the demo."""
+    now = time.time()
+    rows = [("This browser", "computer", "password", "198.51.100.20", 3, 0, True, False),
+            ("iPhone", "phone", "pairing", "198.51.100.20", 41, 0.4, False, True),
+            ("Safari on iPad", "tablet", "password", "203.0.113.7", 90, 70, False, False)]
+    return [{"id": f"demo{i}", "name": name, "agent": name, "kind": kind, "via": via, "ip": ip,
+             "created": now - days * 86400, "last": now - hours * 3600, "current": current,
+             "push": push, "online": hours < 1}
+            for i, (name, kind, via, ip, days, hours, current, push) in enumerate(rows)]
+
+
 def storage() -> dict:
     gb = 1024 ** 3
     rows = [
