@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import signal
 import uuid
 
 from . import tasks
@@ -54,7 +55,9 @@ def host_cwd_for(workdir: str) -> str | None:
 async def run(command: str, timeout: int = 60, cwd: str | None = None) -> tuple[int, str]:
     """Execute a shell command on the host as root. Returns (exit_code, output)."""
     name = f"pocketadm-exec-{uuid.uuid4().hex[:10]}"
-    script = command if not cwd else f"cd {_sq(cwd)} && {command}"
+    # not `cd … && command`: with "a; b" only a would depend on the folder, and
+    # b would run wherever the shell happens to be
+    script = command if not cwd else f"cd {_sq(cwd)} || exit 1\n{command}"
     # --pid host: systemctl, ps and kill act on the host's processes. Without
     # it systemd refuses the connection ("Failed to connect to bus") and the
     # assistant could not manage a single service.
@@ -64,14 +67,61 @@ async def run(command: str, timeout: int = 60, cwd: str | None = None) -> tuple[
             HELPER_IMAGE, "chroot", HOST, "/bin/bash", "-c", script]
     proc = await asyncio.create_subprocess_exec(
         *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    out, finished = await collect(proc, timeout)
+    if not finished:
         # killing the docker CLI client does not stop the helper container
         tasks.spawn(_reap(name))
-        return 124, f"[timed out after {timeout}s]"
-    return proc.returncode or 0, out.decode("utf-8", "replace")
+        return 124, (out + "\n" if out.strip() else "") + f"[timed out after {timeout}s]"
+    return proc.returncode or 0, out
+
+
+OUTPUT_CAP = 2 * 1024 * 1024
+
+
+async def collect(proc: asyncio.subprocess.Process, timeout: float,
+                  cap: int = OUTPUT_CAP) -> tuple[str, bool]:
+    """A command's output and whether it finished in time (it is killed if not).
+    Of an endless stream only the beginning and the end are kept: `cat` on a
+    20 GB log must not take the server's memory with it."""
+    head, tail, dropped = bytearray(), bytearray(), 0
+
+    async def read() -> None:
+        nonlocal dropped
+        while chunk := await proc.stdout.read(65536):
+            room = cap // 2 - len(head)
+            if room > 0:
+                head.extend(chunk[:room])
+                chunk = chunk[room:]
+            tail.extend(chunk)
+            if len(tail) > cap:
+                dropped += len(tail) - cap // 2
+                del tail[:len(tail) - cap // 2]
+        await proc.wait()
+
+    finished = True
+    try:
+        await asyncio.wait_for(read(), timeout)
+    except asyncio.TimeoutError:
+        finished = False
+        await end(proc)
+    gap = f"\n… [{dropped / 1e6:.1f} MB left out] …\n" if dropped else ""
+    return (head.decode("utf-8", "replace") + gap + tail.decode("utf-8", "replace"), finished)
+
+
+async def end(proc: asyncio.subprocess.Process) -> None:
+    """Kill a command together with everything it started. Its children hold on
+    to its output, and waiting for that would wait for them to finish."""
+    try:
+        if os.getpgid(proc.pid) == proc.pid:
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except ProcessLookupError:
+        pass
+    try:
+        await asyncio.wait_for(proc.wait(), 2)
+    except asyncio.TimeoutError:
+        pass
 
 
 async def write_file(path: str, content: str) -> None:

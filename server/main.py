@@ -969,7 +969,7 @@ async def set_onboarded():
 
 @app.get("/api/chats", dependencies=[authed])
 async def chats_index(q: str = ""):
-    rows = chats.list_chats(q)
+    rows = await asyncio.to_thread(chats.list_chats, q)
     # a chat the agent is still working on, or waiting in for an OK
     for row in rows:
         live = sessions.manager.get(row["id"])
@@ -995,11 +995,14 @@ class ChatIdsBody(BaseModel):
 
 @app.post("/api/chats/delete", dependencies=[authed])
 async def chats_delete_many(body: ChatIdsBody):
+    kept = []
     for chat_id in body.ids[:200]:
-        if sessions.manager.get(chat_id) and sessions.manager.get(chat_id).running:
-            continue            # a chat that is working right now is not deleted under it
-        chats.delete(chat_id)
-    return {"ok": True}
+        live = sessions.manager.get(chat_id)
+        if live and live.running:
+            kept.append(chat_id)        # working right now: not deleted under it
+        else:
+            await sessions.manager.delete(chat_id)
+    return {"ok": True, "still_running": kept}
 
 
 @app.get("/api/chats/{chat_id}/export", dependencies=[authed])
@@ -1029,10 +1032,9 @@ class RenameBody(BaseModel):
 async def chat_rename(chat_id: str, body: RenameBody):
     if not chats.rename(chat_id, body.title):
         raise HTTPException(404, "no such chat")
-    # keep a live session (and every device watching it) in sync
+    # every device watching it shows the new name
     live = sessions.manager.get(chat_id)
     if live:
-        live.chat["title"] = body.title.strip()[:80] or chats.DEFAULT_TITLE
         await live.broadcast(type="chat_meta", id=chat_id,
                              title=live.chat["title"], live=False)
     return {"ok": True, "title": body.title.strip()[:80]}
@@ -1040,7 +1042,7 @@ async def chat_rename(chat_id: str, body: RenameBody):
 
 @app.delete("/api/chats/{chat_id}", dependencies=[authed])
 async def chat_delete(chat_id: str):
-    chats.delete(chat_id)
+    await sessions.manager.delete(chat_id)
     return {"ok": True}
 
 

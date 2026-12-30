@@ -17,6 +17,12 @@ CHATS_DIR.mkdir(exist_ok=True)
 MAX_CHATS = 200
 DEFAULT_TITLE = "New chat"
 
+# A chat that is open somewhere lives in memory (sessions.py) and is written from
+# there. Changing only the file would be undone by its next message, so changes
+# go to the living copy when there is one.
+live_chat = lambda chat_id: None        # noqa: E731 — set by sessions.py
+_deleted: dict[str, float] = {}         # so a run that is just ending cannot bring one back
+
 
 def _path(chat_id: str):
     if not chat_id or not all(c.isalnum() for c in chat_id):
@@ -41,6 +47,12 @@ def create() -> dict:
 
 def save(chat: dict) -> None:
     chat["updated"] = time.time()
+    _write(chat)
+
+
+def _write(chat: dict) -> None:
+    if chat["id"] in _deleted:
+        return
     # In the public demo, visitor chats stay in memory only: the list keeps
     # showing just the curated sample, and one visitor's messages never persist
     # or leak to the next. The seeded sample is written directly by demodata.
@@ -87,20 +99,33 @@ def list_chats(query: str = "") -> list[dict]:
     """Every chat, pinned first, then newest. With a query, only chats whose
     title or messages contain it, each with the matching passage."""
     needle = query.strip().lower()
-    out = []
+    out, seen = [], set()
     for f in CHATS_DIR.glob("*.json"):
         try:
+            st = f.stat()
+            version = (st.st_mtime_ns, st.st_size)
+            seen.add(f.stem)
+            known = _summaries.get(f.stem)
+            if known and known[0] == version and not needle:
+                out.append(dict(known[1]))
+                continue
             c = json.loads(f.read_text())
-        except Exception:
+        except (OSError, ValueError):
             continue
         row = _summary(c, f.stem)
+        _summaries[f.stem] = (version, dict(row))
         if needle:
             hit = _find(c, needle)
             if hit is None:
                 continue
             row["snippet"] = hit
         out.append(row)
+    for gone in _summaries.keys() - seen:
+        _summaries.pop(gone, None)
     return sorted(out, key=lambda c: (not c["pinned"], -c["updated"]))
+
+
+_summaries: dict[str, tuple[tuple, dict]] = {}      # so the list need not read every chat again
 
 
 def _find(chat: dict, needle: str) -> str | None:
@@ -117,20 +142,19 @@ def _find(chat: dict, needle: str) -> str | None:
     return None
 
 
-def set_pinned(chat_id: str, pinned: bool) -> bool:
-    c = load(chat_id)
+def _change(chat_id: str, **fields) -> bool:
+    """Change something about a chat without moving it to the top of the list:
+    pinning is not a new message."""
+    c = live_chat(chat_id) or load(chat_id)
     if not c:
         return False
-    c["pinned"] = pinned
-    _save_quiet(c)
+    c.update(fields)
+    _write(c)
     return True
 
 
-def _save_quiet(chat: dict) -> None:
-    """Save without moving the chat to the top: pinning is not a new message."""
-    if config.DEMO:
-        return
-    store.write_json(_path(chat["id"]), chat)
+def set_pinned(chat_id: str, pinned: bool) -> bool:
+    return _change(chat_id, pinned=pinned)
 
 
 def export_markdown(chat_id: str) -> str | None:
@@ -160,28 +184,23 @@ def export_markdown(chat_id: str) -> str | None:
 
 
 def delete(chat_id: str) -> None:
+    now = time.time()
+    for old in [c for c, t in _deleted.items() if now - t > 3600]:
+        _deleted.pop(old)
     try:
-        _path(chat_id).unlink(missing_ok=True)
+        path = _path(chat_id)
     except ValueError:
-        pass
+        return
+    _deleted[chat_id] = now
+    path.unlink(missing_ok=True)
 
 
 def set_archived(chat_id: str, archived: bool) -> bool:
-    c = load(chat_id)
-    if not c:
-        return False
-    c["archived"] = archived
-    save(c)
-    return True
+    return _change(chat_id, archived=archived)
 
 
 def rename(chat_id: str, title: str) -> bool:
-    c = load(chat_id)
-    if not c:
-        return False
-    c["title"] = title.strip()[:80] or DEFAULT_TITLE
-    _save_quiet(c)
-    return True
+    return _change(chat_id, title=title.strip()[:80] or DEFAULT_TITLE)
 
 
 def title_from(text: str) -> str:
@@ -235,6 +254,11 @@ def display_events(messages: list[dict]) -> list[dict]:
 
 
 def _prune() -> None:
-    files = sorted(CHATS_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime)
-    for f in files[:-MAX_CHATS]:
-        f.unlink(missing_ok=True)
+    """Keep the newest MAX_CHATS; what somebody pinned stays whatever its age."""
+    rows = list_chats()
+    if len(rows) <= MAX_CHATS:
+        return
+    old = sorted((r for r in rows if not r["pinned"]), key=lambda r: r["updated"])
+    for row in old[:len(rows) - MAX_CHATS]:
+        if not live_chat(row["id"]):
+            delete(row["id"])

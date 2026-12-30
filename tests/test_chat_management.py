@@ -74,3 +74,96 @@ def test_export_markdown(tmp_chats):
     assert md.startswith("# Logs\n")
     assert "**You:**" in md and "`run_command` docker logs web" in md and "ERROR boom" in md
     assert chats.export_markdown("doesnotexist") is None
+
+
+# ------------------------------------------------- chats that are open somewhere
+
+@pytest.fixture
+def manager(tmp_chats, monkeypatch, clean_settings):
+    from server import sessions
+    monkeypatch.setattr(sessions.manager, "_sessions", {})
+    return sessions.manager
+
+
+def test_pinning_an_open_chat_survives_its_next_message(manager):
+    chat = _chat("Disk", "hi", "hello")
+    session = manager.open(chat["id"])
+    assert chats.set_pinned(chat["id"], True) and chats.set_archived(chat["id"], True)
+    session.messages.append({"role": "user", "content": "more"})
+    session._persist()
+    row = chats.list_chats()[0]
+    assert row["pinned"] and row["archived"] and row["message_count"] == 3
+
+
+def test_a_deleted_chat_stays_deleted(manager):
+    import asyncio
+
+    chat = _chat("Disk", "hi", "hello")
+    session = manager.open(chat["id"])
+
+    class Phone:
+        got = []
+
+        async def send_text(self, text):
+            self.got.append(text)
+    from server.sessions import Client
+    session.attach(Client(Phone()))
+    asyncio.run(manager.delete(chat["id"]))
+    session._persist()                                   # a run that was just ending
+    assert chats.list_chats() == [] and manager.get(chat["id"]) is None
+    assert '"chat_deleted"' in Phone.got[-1]
+
+
+def test_a_sleeping_phone_does_not_hold_up_the_others(manager, monkeypatch):
+    import asyncio
+    import time
+
+    from server import sessions
+    monkeypatch.setattr(sessions, "SEND_TIMEOUT", 0.05)
+    got, closed = [], []
+
+    class Awake:
+        async def send_text(self, text):
+            got.append(text)
+
+    class Asleep:
+        async def send_text(self, text):
+            await asyncio.sleep(60)
+
+        async def close(self):
+            closed.append(1)
+
+    async def scenario():
+        session = manager.open("")
+        for ws in (Asleep(), Awake()):
+            session.attach(sessions.Client(ws))
+        began = time.monotonic()
+        for i in range(20):
+            await session.broadcast(type="text", delta=str(i))
+        await asyncio.sleep(0)
+        return time.monotonic() - began, len(session.subscribers)
+    took, left = asyncio.run(scenario())
+    assert len(got) == 20 and closed and left == 1 and took < 1
+
+
+def test_an_unused_chat_leaves_nothing_behind(manager):
+    session = manager.open("")
+    manager.reap(session)
+    assert chats.list_chats() == []
+
+
+def test_old_chats_go_but_pinned_ones_stay(tmp_chats, monkeypatch):
+    monkeypatch.setattr(chats, "MAX_CHATS", 3)
+    first = _chat("Keep me", "a")
+    chats.set_pinned(first["id"], True)
+    for i in range(5):
+        _chat(f"c{i}", "x")
+    titles = [r["title"] for r in chats.list_chats()]
+    assert titles[0] == "Keep me" and len(titles) == 3
+
+
+def test_the_list_notices_changes_on_disk(tmp_chats):
+    chat = _chat("One", "a")
+    assert chats.list_chats()[0]["title"] == "One"
+    chats.rename(chat["id"], "Another name")
+    assert chats.list_chats()[0]["title"] == "Another name"

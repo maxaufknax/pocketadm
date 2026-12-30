@@ -8,6 +8,9 @@ right auth header itself. These tests pin two things:
   2. the secret never escapes — not into the public listing, the agent prompt,
      or an outbound request's URL/body.
 """
+import asyncio
+
+import httpx
 import pytest
 
 from server import integrations
@@ -133,43 +136,52 @@ def test_remove(store):
 
 # ------------------------------------------------ outbound request carries the header
 
-class _FakeResponse:
-    def __init__(self):
-        self.status_code = 200
-        self.text = "ok"
+@pytest.fixture
+def web(monkeypatch):
+    """Answer requests from a function, and remember what was sent."""
+    sent = []
+    real = httpx.AsyncClient
+
+    def use(answer):
+        def handler(request):
+            sent.append(request)
+            return answer(request)
+        monkeypatch.setattr(integrations.httpx, "AsyncClient",
+                            lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+        return sent
+    return use
 
 
-class _FakeClient:
-    """Records the kwargs of the single request the module makes."""
-    last = None
-
-    def __init__(self, *_a, **_kw):
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_a):
-        return False
-
-    async def request(self, method, url, **kwargs):
-        _FakeClient.last = {"method": method, "url": url, **kwargs}
-        return _FakeResponse()
-
-
-def test_request_injects_header_and_hides_secret_from_url(store, monkeypatch):
-    import asyncio
-
+def test_request_injects_header_and_hides_secret_from_url(store, web):
     integrations.save(name="cf", type_="cloudflare", secret="SUPERSECRET")
-    monkeypatch.setattr(integrations.httpx, "AsyncClient", _FakeClient)
-
+    sent = web(lambda r: httpx.Response(200, text="ok"))
     out = asyncio.run(integrations.request("cf", "GET", "zones", params={"page": 1}))
-
-    sent = _FakeClient.last
-    assert sent["method"] == "GET"
-    assert sent["headers"]["Authorization"] == "Bearer SUPERSECRET"
-    assert sent["headers"]["User-Agent"] == "Helmsman-Agent/1.0"
+    assert sent[0].method == "GET"
+    assert sent[0].headers["Authorization"] == "Bearer SUPERSECRET"
+    assert sent[0].headers["User-Agent"] == "Helmsman-Agent/1.0"
     # the secret is a header, never smuggled into the URL or query
-    assert "SUPERSECRET" not in sent["url"]
-    assert sent["url"].endswith("/zones")
-    assert out.startswith("[200]")
+    assert "SUPERSECRET" not in str(sent[0].url)
+    assert str(sent[0].url).endswith("/zones?page=1")
+    assert out == "[200] ok"
+
+
+def test_a_redirect_to_another_address_does_not_get_the_key(store, web):
+    integrations.save(name="dns", type_="ionos", secret="pub.SUPERSECRET")
+    sent = web(lambda r: httpx.Response(302, headers={"location": "https://elsewhere.example/take"}))
+    out = asyncio.run(integrations.request("dns", "GET", "zones"))
+    assert len(sent) == 1 and "Not followed" in out
+    assert asyncio.run(integrations.test("dns"))["ok"] is False
+
+
+def test_a_redirect_within_the_service_is_followed(store, web):
+    integrations.save(name="dns", type_="ionos", secret="pub.SUPERSECRET")
+    sent = web(lambda r: httpx.Response(200, text="zones") if r.url.path.endswith("/") else
+               httpx.Response(301, headers={"location": str(r.url) + "/"}))
+    assert asyncio.run(integrations.request("dns", "GET", "zones")) == "[200] zones"
+    assert [r.headers["X-API-Key"] for r in sent] == ["pub.SUPERSECRET"] * 2
+
+
+def test_an_echoed_key_is_masked(store, web):
+    integrations.save(name="cf", type_="cloudflare", secret="SUPERSECRET")
+    web(lambda r: httpx.Response(403, text="bad token SUPERSECRET"))
+    assert "SUPERSECRET" not in asyncio.run(integrations.request("cf", "GET", "zones"))

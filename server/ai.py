@@ -456,20 +456,17 @@ async def execute_tool(name: str, args: dict, workdir: str) -> str:
                 rc, text = await hostrun.run(cmd, timeout, cwd=host_cwd)
                 if rc != 0 and not text.endswith("]"):
                     text += f"\n[exit code: {rc}]"
-                return _truncate(text) or "[no output]"
+                return _both_ends(text) or "[no output]"
             proc = await asyncio.create_subprocess_shell(
                 args["command"], stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT, cwd=workdir,
-                executable="/bin/bash")
-            try:
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-            except asyncio.TimeoutError:
-                proc.kill()
-                return f"[timed out after {timeout}s]"
-            text = out.decode("utf-8", "replace")
+                executable="/bin/bash", start_new_session=True)
+            text, finished = await hostrun.collect(proc, timeout)
+            if not finished:
+                return _both_ends(text) + f"\n[timed out after {timeout}s]"
             if proc.returncode != 0:
                 text += f"\n[exit code: {proc.returncode}]"
-            return _truncate(text) or "[no output]"
+            return _both_ends(text) or "[no output]"
         if name == "read_file":
             target = _read_path(args["path"], workdir)
             if is_protected_path(target):
@@ -801,6 +798,15 @@ def build_file_diff(name: str, args: dict, workdir: str, before: str | None) -> 
         "patch": "\n".join(patch),
         "truncated": len(patch) >= _DIFF_MAX_LINES,
     }
+
+
+def _both_ends(text: str) -> str:
+    """Command output that is too long: how it began and how it ended. The error
+    that made a build fail is in its last lines, not in its first."""
+    if len(text) <= MAX_TOOL_OUTPUT:
+        return text
+    head, tail = MAX_TOOL_OUTPUT // 3, MAX_TOOL_OUTPUT * 2 // 3
+    return f"{text[:head]}\n… [{len(text) - head - tail} characters left out] …\n{text[-tail:]}"
 
 
 def _truncate(text: str) -> str:

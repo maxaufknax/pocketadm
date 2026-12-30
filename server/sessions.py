@@ -39,6 +39,9 @@ _LIVE_KINDS = {"text", "thinking", "thinking_block", "tool_request",
 _LIVE_CAP = 600
 
 
+SEND_TIMEOUT = 8        # seconds a device gets to take an event
+
+
 class Client:
     """One connected device (a WebSocket). Sending is best-effort: a dead
     socket just gets dropped from the session, never crashes a broadcast."""
@@ -54,11 +57,21 @@ class Client:
         if not self.alive:
             return False
         try:
-            await self.ws.send_text(json.dumps(event))
+            # a phone that went to sleep takes nothing any more, but its
+            # connection stays open for minutes: the agent must not wait for it
+            await asyncio.wait_for(self.ws.send_text(json.dumps(event)), SEND_TIMEOUT)
             return True
         except Exception:
             self.alive = False
+            tasks.spawn(self._hang_up())
             return False
+
+    async def _hang_up(self) -> None:
+        """So the device notices, reconnects and gets the current state."""
+        try:
+            await asyncio.wait_for(self.ws.close(), SEND_TIMEOUT)
+        except Exception:
+            pass
 
 
 class Session:
@@ -153,9 +166,11 @@ class Session:
     async def broadcast(self, live: bool = True, **event) -> None:
         if live and event.get("type") in _LIVE_KINDS:
             self._buffer_live(event)
-        dead = [c for c in self.subscribers if not await c.send(**event)]
-        for c in dead:
-            self.subscribers.discard(c)
+        clients = list(self.subscribers)
+        sent = await asyncio.gather(*(c.send(**event) for c in clients))
+        for c, ok in zip(clients, sent):
+            if not ok:
+                self.subscribers.discard(c)
 
     def _buffer_live(self, event: dict) -> None:
         # coalesce consecutive text/thinking deltas so the buffer stays small
@@ -731,9 +746,30 @@ class SessionManager:
         Everything is on disk, so re-opening later reloads it cleanly."""
         if session.idle and self._sessions.get(session.chat_id) is session:
             self._sessions.pop(session.chat_id, None)
+            if not session.messages and not session.inbox and not session.chat.get("pinned") \
+                    and session.chat["title"] == chats.DEFAULT_TITLE:
+                chats.delete(session.chat_id)       # opened, but never used
+
+    async def delete(self, chat_id: str) -> None:
+        """Delete a chat for good: whatever still works in it stops, and every
+        device that has it open hears that it is gone."""
+        session = self._sessions.pop(chat_id, None)
+        chats.delete(chat_id)
+        if session:
+            session.inbox.clear()
+            session.stop()
+            await session.broadcast(type="chat_deleted", id=chat_id, live=False)
 
 
 manager = SessionManager()
+
+
+def _live_chat(chat_id: str) -> dict | None:
+    session = manager.get(chat_id)
+    return session.chat if session else None
+
+
+chats.live_chat = _live_chat
 
 
 async def ws_chat(ws) -> None:

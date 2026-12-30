@@ -147,6 +147,25 @@ def _resolve(name: str) -> tuple[dict, str, dict]:
     return entry, base, headers
 
 
+async def _send(client: httpx.AsyncClient, req: httpx.Request) -> httpx.Response:
+    """Send, following redirects only within the same address: a header like
+    X-API-Key would otherwise be handed to wherever a redirect points."""
+    home = (req.url.scheme, req.url.host, req.url.port)
+    r = await client.send(req)
+    for _ in range(5):
+        following = r.next_request
+        if following is None or (following.url.scheme, following.url.host, following.url.port) != home:
+            break
+        r = await client.send(following)
+    return r
+
+
+def _hide(text: str, entry: dict) -> str:
+    """Some services echo the key in an error; the model must not see it."""
+    secret = entry.get("secret", "")
+    return text.replace(secret, "••••") if len(secret) >= 6 else text
+
+
 async def request(name: str, method: str, path: str,
                   body: str = "", params: dict | None = None) -> str:
     """Perform an authenticated request on behalf of the agent."""
@@ -167,11 +186,15 @@ async def request(name: str, method: str, path: str,
             kwargs["content"] = body
             kwargs["headers"]["Content-Type"] = "text/plain"
     try:
-        async with httpx.AsyncClient(timeout=45, follow_redirects=True) as client:
-            r = await client.request(method, url, **kwargs)
+        async with httpx.AsyncClient(timeout=45) as client:
+            r = await _send(client, client.build_request(method, url, **kwargs))
     except Exception as e:
-        return f"Error: {type(e).__name__}: {e}"
-    text = r.text or "[empty response]"
+        return f"Error: {type(e).__name__}: {_hide(str(e), entry)}"
+    if r.is_redirect:
+        return (f"[{r.status_code}] The service points to another address "
+                f"({r.headers.get('location', '?')[:200]}). Not followed: the stored credentials "
+                "belong to this integration's own address only.")
+    text = _hide(r.text, entry) or "[empty response]"
     if len(text) > MAX_RESPONSE:
         text = text[:MAX_RESPONSE] + f"\n… [truncated, {len(text)} chars total]"
     return f"[{r.status_code}] {text}"
@@ -182,10 +205,13 @@ async def test(name: str) -> dict:
     t = TYPES.get(entry.get("type", "generic"), TYPES["generic"])
     path = t["test_path"] or "/"
     try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-            r = await client.get(base + path, headers=headers)
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await _send(client, client.build_request("GET", base + path, headers=headers))
+        if r.is_redirect:
+            return {"ok": False, "status": r.status_code,
+                    "detail": f"The address moved to {r.headers.get('location', '?')[:200]} — use that one"}
         return {"ok": r.status_code < 400, "status": r.status_code,
-                "detail": r.text[:300]}
+                "detail": _hide(r.text, entry)[:300]}
     except Exception as e:
         return {"ok": False, "status": 0, "detail": f"{type(e).__name__}: {e}"}
 

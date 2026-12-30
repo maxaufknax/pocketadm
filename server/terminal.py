@@ -15,14 +15,9 @@ Protocol (JSON text frames from client): {"type":"input","data":...},
 {"type":"resize","cols":N,"rows":N}. Server sends raw text frames (output).
 """
 import asyncio
-import fcntl
 import os
-import pty
 import re
 import shutil
-import signal
-import struct
-import termios
 import uuid
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -129,85 +124,20 @@ def _host_user_command(user: str) -> list[str]:
 
 
 async def handle_terminal(ws: WebSocket, context: str = "local") -> None:
+    """A shell that lives as long as this one connection (clients from before
+    the persistent sessions in termsessions.py)."""
+    from .termsessions import TermSession
+    session = TermSession(context, "")
     try:
-        cmd = build_command(context)
+        session.spawn()
     except ValueError as e:
         await ws.send_text(f"\r\n[pocketadm] {e}\r\n")
         await ws.close()
         return
-
-    pid, fd = pty.fork()
-    if pid == 0:  # child
-        env = dict(os.environ, TERM="xterm-256color", LANG="C.UTF-8")
-        if context == "local":
-            env = _local_env(env)
-        try:
-            os.execvpe(cmd[0], cmd, env)
-        except FileNotFoundError:
-            os.write(2, f"{cmd[0]}: not found\n".encode())
-        os._exit(1)
-
-    loop = asyncio.get_running_loop()
-    os.set_blocking(fd, False)
-    closed = asyncio.Event()
-
-    def on_readable() -> None:
-        try:
-            data = os.read(fd, 65536)
-        except (BlockingIOError, InterruptedError):
-            return
-        except OSError:
-            data = b""
-        if data:
-            asyncio.ensure_future(_safe_send(ws, data))
-        else:
-            loop.remove_reader(fd)
-            closed.set()
-
-    loop.add_reader(fd, on_readable)
-
     try:
-        while not closed.is_set():
-            recv = asyncio.create_task(ws.receive_json())
-            done, _ = await asyncio.wait(
-                {recv, asyncio.create_task(closed.wait())},
-                return_when=asyncio.FIRST_COMPLETED)
-            if recv not in done:
-                recv.cancel()
-                break
-            msg = recv.result()
-            if msg.get("type") == "input":
-                os.write(fd, msg.get("data", "").encode())
-            elif msg.get("type") == "resize":
-                winsz = struct.pack("HHHH", int(msg.get("rows", 24)), int(msg.get("cols", 80)), 0, 0)
-                fcntl.ioctl(fd, termios.TIOCSWINSZ, winsz)
-    except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
-        pass
+        await session.attach(ws, closes=True)
     finally:
-        try:
-            loop.remove_reader(fd)
-        except Exception:
-            pass
-        try:
-            os.kill(pid, signal.SIGHUP)
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        try:
-            await ws.close()
-        except Exception:
-            pass
-
-
-async def _safe_send(ws: WebSocket, data: bytes) -> None:
-    try:
-        await ws.send_text(data.decode("utf-8", "replace"))
-    except Exception:
-        pass
+        session.kill()
 
 
 # ============================================================ demo terminal
