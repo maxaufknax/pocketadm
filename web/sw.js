@@ -1,6 +1,6 @@
 /* PocketADM service worker — cache the app shell, never cache API/WS. */
 const CACHE = "pocketadm-v36";
-const SHELL = ["/", "/theme-boot.js", "/style.css", "/core.js", "/ui.js", "/jobs.js", "/files.js", "/apps.js", "/backups.js", "/publish.js", "/health.js", "/home.js", "/devices.js", "/app.js", "/native.js", "/icons.js",
+const SHELL = ["/", "/theme-boot.js", "/style.css", "/core.js", "/ui.js", "/jobs.js", "/files.js", "/apps.js", "/backups.js", "/publish.js", "/health.js", "/home.js", "/devices.js", "/app.js", "/palette.js", "/native.js", "/icons.js",
   "/manifest.webmanifest",
   "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/xterm-addon-fit.js",
   "/icons/icon.svg", "/icons/logo.svg", "/icons/wordmark.svg"];

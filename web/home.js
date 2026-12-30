@@ -109,7 +109,7 @@ function setOnline(on) {
   const bar = $("#offline-bar");
   if (on) return bar?.remove();
   if (!bar) {
-    $("#app").prepend(el("div", { id: "offline-bar", class: "offline-bar", role: "alert" }, ic("wifi"),
+    $("#banners").prepend(el("div", { id: "offline-bar", class: "offline-bar", role: "alert" }, ic("wifi"),
       el("span", {}, "Your server does not answer. Trying again…"),
       el("button", { class: "linkish", onclick: refreshLive }, "Now")));
   }

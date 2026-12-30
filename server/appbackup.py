@@ -314,7 +314,7 @@ async def _start(names: list[str], log: Log) -> None:
             await _call("POST", f"/containers/{name}/start", name, ok=(304,), timeout=90)
         except Exception as e:  # noqa: BLE001 — the others still have to start
             failed.append(str(e))
-        dockerapi.hush(name, 20)
+        dockerapi.hush(name, 5)
     STANDING.unlink(missing_ok=True)
     if failed:
         raise RuntimeError("The app did not start again: " + "; ".join(failed))

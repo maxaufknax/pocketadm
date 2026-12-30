@@ -215,6 +215,8 @@ def from_audit(entry: dict) -> None:
     if action == "container_action" and detail:
         title = f"Container {detail}" if " " not in detail else detail[:1].upper() + detail[1:]
     status = entry.get("status", "ok")
+    if status == "error":
+        title += ": did not work"
     severity = {"ok": "ok", "warn": "warn", "error": "crit", "crit": "crit",
                 "info": "info"}.get(status, "info")
     who = entry.get("source", "ui")
@@ -250,8 +252,7 @@ def docker_event(e: dict) -> dict | None:
                 return {"category": "containers", "kind": "docker.health", "t": t,
                         "title": f"{name} turned unhealthy", "severity": "warn", "target": name}
             return None
-        if action in ("start", "stop", "restart", "kill", "die") and dockerapi.hushed(name) \
-                and attrs.get("exitCode", "0") in ("0", "137", "143"):
+        if action in ("start", "stop", "restart", "kill", "die") and dockerapi.hushed(name):
             return None             # stopped for its backup, and running again
         words = {"start": ("started", "ok"), "stop": ("stopped", "info"),
                  "restart": ("restarted", "info"), "kill": ("was killed", "info"),

@@ -1436,9 +1436,10 @@ a.inv-row { text-decoration: none; }
 /* ---------- desktop: labeled navigation rail + roomier layout ---------- */
 .rail-brand { display: none; }
 @media (min-width: 900px) {
-  .app { display: grid; grid-template-columns: 224px 1fr; grid-template-rows: auto 1fr; }
+  .app { display: grid; grid-template-columns: 224px 1fr; grid-template-rows: auto auto 1fr; }
+  #banners { grid-column: 2; grid-row: 1; }
   .tabbar {
-    grid-column: 1; grid-row: 1 / 3; flex-direction: column; border-top: none;
+    grid-column: 1; grid-row: 1 / 4; flex-direction: column; border-top: none;
     border-right: 1px solid var(--border); justify-content: flex-start;
     align-items: stretch; padding: 16px 12px; gap: 3px;
   }
@@ -1448,7 +1449,7 @@ a.inv-row { text-decoration: none; }
   }
   .rail-brand .rail-logo { display: inline-flex; color: var(--accent); }
   .rail-brand .rail-logo svg { width: 26px; height: 26px; }
-  .topbar { grid-column: 2; grid-row: 1; padding-left: 26px; padding-right: 26px; }
+  .topbar { grid-column: 2; grid-row: 2; padding-left: 26px; padding-right: 26px; }
   .topbar .logo { display: none; }
   .tab {
     flex: none; flex-direction: row; justify-content: flex-start; gap: 12px;
@@ -1461,7 +1462,7 @@ a.inv-row { text-decoration: none; }
   .tab.active { background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .tab.active .ico { background: none; }
   .tab .badge { position: static; margin-left: auto; order: 9; }
-  main#views { grid-column: 2; grid-row: 2; }
+  main#views { grid-column: 2; grid-row: 3; }
   .view { padding: 30px 40px 48px; max-width: 1440px; margin: 0 auto; }
   /* .has-head is two classes, so it out-specifies the .view rule above no matter
      the order: the top padding it strips for the phone's flush header has to be
@@ -2976,3 +2977,28 @@ details.more[open] > summary { margin-bottom: 8px; }
 .dns.good { color: var(--accent2); }
 .dns.bad { color: var(--warn); }
 .publish .codeblock { margin: 0; padding: 12px; overflow-x: auto; border-radius: 12px; background: var(--bg3); font: 12.5px/1.5 var(--mono, monospace); white-space: pre; overflow-wrap: normal; }
+
+/* ---------- search ---------- */
+.palette { width: min(620px, calc(100vw - 24px)); max-height: min(70vh, 640px); margin: 9vh auto auto; padding: 0; overflow: hidden; color: var(--text);
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 18px; box-shadow: 0 24px 70px rgba(0, 0, 0, .35); }
+.palette[open] { display: flex; flex-direction: column; }
+.palette::backdrop { background: rgba(10, 14, 22, .45); }
+.palette-head { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--border); }
+.palette-head svg.i { flex: none; width: 18px; height: 18px; color: var(--muted); }
+.palette-head input { flex: 1; min-width: 0; margin: 0; padding: 8px 0; border: none; background: none; font-size: 16px; color: var(--text); outline: none; box-shadow: none; }
+.palette-list { overflow-y: auto; padding: 4px 8px 10px; overscroll-behavior: contain; }
+.palette-list .check-group-head { margin: 10px 8px 4px; }
+.palette-row { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 6px 8px; border-radius: 11px; cursor: pointer; }
+.palette-row[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.palette-row .grow { display: flex; flex-direction: column; min-width: 0; }
+.palette-row .card-title, .palette-row .card-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#rail-search { display: none; }
+#rail-search kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--muted); }
+@media (min-width: 900px) {
+  #search-btn { display: none; }
+  #rail-search { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; padding: 8px 12px; color: var(--muted); font: inherit; font-size: 13.5px; text-align: left;
+    background: var(--bg3); border: 1px solid var(--border); border-radius: 11px; cursor: pointer; }
+  #rail-search .ico svg { width: 17px; height: 17px; }
+  #rail-search:hover { color: var(--text); }
+}
+#banners { flex: none; }

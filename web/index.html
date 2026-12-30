@@ -73,6 +73,8 @@
 
 <!-- ============ App shell ============ -->
 <div id="app" class="app hidden">
+  <!-- what is true for every page: offline, demo, exposed without a second factor -->
+  <div id="banners"></div>
   <!-- One navigation bar whose contents follow the page, the way an iOS nav bar
        does. Home and Settings must share identical chrome: the bar lives outside
        #views, so showing it on one and hiding it on the other would resize the
@@ -82,6 +84,7 @@
       <img class="logo" src="/icons/logo.svg" alt="PocketADM">
       <button id="host-name" class="hostname" title="switch server"><span id="conn-dot" class="dot ok" title="connected"></span><span id="host-name-text">server</span><span class="host-caret" data-icon="chevron-down"></span></button>
       <span class="spacer"></span>
+      <button id="search-btn" class="iconbtn" title="search" aria-label="Search"><span data-icon="search"></span></button>
       <button id="instruct-btn" class="iconbtn" title="instruct the agent"><span data-icon="zap"></span></button>
       <button id="notif-btn" class="iconbtn" title="notifications"><span data-icon="bell"></span><span id="notif-badge" class="badge hidden"></span></button>
       <button id="settings-btn" class="iconbtn" title="settings"><span data-icon="settings"></span></button>
@@ -656,6 +659,7 @@
 
   <nav class="tabbar">
     <div class="rail-brand"><img class="rail-logo" src="/icons/logo.svg" alt=""><span class="rail-name">PocketADM</span></div>
+    <button id="rail-search" class="rail-search"><span class="ico" data-icon="search"></span><span class="tab-label">Search</span><kbd></kbd></button>
     <button class="tab active" data-view="home"><span class="ico" data-icon="layout-grid"></span><span id="home-badge" class="badge hidden"></span><span class="tab-label">Home</span></button>
     <button class="tab" data-view="vibe"><span class="ico" data-icon="sparkles"></span><span class="tab-label">Vibe</span></button>
     <button class="tab" data-view="terminal"><span class="ico" data-icon="terminal"></span><span class="tab-label">Term</span></button>
@@ -687,5 +691,6 @@
 <script src="/home.js"></script>
 <script src="/devices.js"></script>
 <script src="/app.js"></script>
+<script src="/palette.js"></script>
 </body>
 </html>

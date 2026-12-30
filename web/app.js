@@ -483,7 +483,7 @@ function applyServerChrome(me) {
   if (me.demo && !banner) {
     banner = el("div", { id: "demo-banner", class: "demo-banner" },
       ic("test-tube"), " Demo mode — this is a read-only playground. Changes are disabled.");
-    $("#app").prepend(banner);
+    $("#banners").prepend(banner);
   } else if (!me.demo && banner) {
     banner.remove();
   }
@@ -506,7 +506,7 @@ function renderExposureBanner(me) {
         ic("shield-alert"),
         el("span", {}, el("strong", {}, "This server is exposed to the internet without 2FA."),
           " Anyone who guesses the password gets root. Tap to secure it."));
-      $("#app").prepend(banner);
+      $("#banners").prepend(banner);
     }
   } else if (banner) {
     banner.remove();
