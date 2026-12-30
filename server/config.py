@@ -5,7 +5,7 @@ from pathlib import Path
 
 from . import store
 
-VERSION = "0.26.1"
+VERSION = "0.27.0"
 
 DATA_DIR = Path(os.environ.get("HELMSMAN_DATA", "/data")).resolve()
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"

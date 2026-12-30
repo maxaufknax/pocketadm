@@ -3,6 +3,65 @@
 All notable changes to PocketADM. Versions are the app version reported at
 `/api/info` and shown in *Settings → About*.
 
+## v0.27.0 — Backups, your own domains, and a Home that says what needs you
+
+**Backups of your apps.** Pick a drive, and every night PocketADM copies the data of your apps to
+it: volumes and folders, together with the compose file and settings. An app stands still while it
+is copied, so a database in the copy opens again; the copy is read back from the drive before it
+counts. *Home → Backups* shows what is saved, what is not and why, and brings an app back to any of
+those states. The present state is saved first, so a restore can be undone. An app that is gone from
+the server is installed again with its data. An unplugged drive is noticed instead of filling the
+system disk, and a failed backup is a push notification. The backups are plain folders with
+`tar.gz` files: readable without PocketADM.
+
+**An address of its own for an app.** *Publish* gives an app a domain with a certificate in one
+step, through the Nginx Proxy Manager you already run, or through a Caddy that PocketADM sets up on
+a server without a reverse proxy. It says in plain words whether the domain leads to your server,
+uses a wildcard certificate if there is one, and leaves nothing behind when it does not work.
+
+**Home answers why you opened the app.** Does everything run, and does something need you? Each
+finding has the button that deals with it. Below that every app with a web page, one tap away, and
+what happened since your last visit. `Ctrl`/`Cmd`+`K` (or the magnifier) finds apps, pages,
+containers, settings and folders.
+
+**The app store shows what it does.** Installs are followed live. An app that does not start leaves
+nothing behind, and an app that ran before runs again. A port in use is named together with a free
+one, passwords are generated instead of coming from the public list, and you choose whether the
+network or only the server can open the app. Uninstalling asks about the data.
+
+**Files with a trash.** Deleted files can be brought back for 30 days. Whole files are edited
+whatever their size, uploads show their progress and replace a file only once they arrived, large
+downloads no longer pass through the browser's memory.
+
+**Every device has its own sign-in.** *Settings → Security* lists the signed-in devices; ending one
+ends its chats, terminals and notifications too. A 2FA code works once, and a stranger guessing
+passwords through your reverse proxy no longer locks you out.
+
+**Updates that cannot break an app.** The old container is only removed once the new one stays up;
+otherwise it is put back, and the job shows what the new version had to say. Start commands,
+environment, fixed addresses, unnamed volumes and shared networks survive an update. PocketADM can
+update itself.
+
+**A web app that behaves like one.** Every page has an address, so back, forward, reload and
+bookmarks work. Every page has a loading and an error state. PocketADM's own dialogs replace the
+browser's. The first page is there at once: it used to wait for the list of AI models.
+
+**Fixes worth knowing about.**
+- A full disk while settings were being saved could reset them, and with them two-factor sign-in.
+- Deleting or moving a link acted on the folder it points to.
+- An upload that broke off replaced the original with the part that had arrived.
+- The editor cut off files over 512 KB.
+- "Remove unused images" deleted the restore points of updates.
+- Health reported "keys only" for SSH servers that allow passwords through `sshd_config.d`.
+- One phone that had gone to sleep held up the assistant on every device.
+- An integration's key is no longer sent to wherever a redirect points.
+- The public demo showed visitors the addresses of other visitors in its activity log.
+
+**When you update.** `docker-compose.yml` mounts the server's files with `rslave`, so that a drive
+plugged in later is seen without a restart. Should Docker refuse this ("not a shared mount"), set
+`HOST_PROPAGATION=rprivate` in `.env`; the installer does it by itself. Devices stay signed in.
+The API is unchanged for the iPhone app; new features are listed in `/api/me`.
+
 ## v0.26.1 — A watch you can believe · an update list that settles down
 
 **The watch states facts, not guesses.** Every round now starts from what PocketADM already

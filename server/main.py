@@ -102,8 +102,9 @@ FEATURES = ["services", "container_live", "activity", "storage", "files_v2", "wa
             # 0.26: notes instead of one memory text, the server inventory with
             # systemd units, suggestions from the server's state, Vibe models
             "notes", "inventory", "units", "suggestions", "vibe_models", "chat_attachments",
-            # 0.27: deleting files goes through a trash
-            "trash"]
+            # 0.27: deleting files goes through a trash, one answer for Home, the
+            # list of signed-in devices, backups of the apps, domains for them
+            "trash", "home", "devices", "app_backups", "publish"]
 
 
 @app.get("/api/me", dependencies=[authed])

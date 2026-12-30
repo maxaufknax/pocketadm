@@ -21,6 +21,19 @@ Born from a simple pain point: *"I can only work on my server via VS Code + SSH 
 
 ## Features
 
+- **A Home that says what needs you:** does everything run, and is there something to decide? Each
+  finding comes with the button that deals with it, every app with a web page is one tap away, and
+  below that is what happened since your last visit. `Ctrl`/`Cmd`+`K` finds apps, pages, containers,
+  settings and folders.
+
+- **Backups of your apps:** pick a drive, and every night the data of each app is copied to it,
+  while the app stands still, and read back before it counts. Bring an app back to any of those
+  states (the present one is saved first), or onto a new server. Plain folders with `tar.gz` files,
+  readable without PocketADM.
+
+- **A domain for an app in one step:** *Publish* makes it reachable at `https://photos.example.com`
+  through your Nginx Proxy Manager, or through a Caddy that PocketADM sets up, certificate included.
+
 - **Dashboard:** live CPU / RAM / disk / **internet latency & throughput** of the host's real
   network interfaces and disks; history graphs for CPU and memory, network, disk I/O and the
   internet connection (latency and outages) over an hour, a day or a week.
@@ -54,8 +67,8 @@ Born from a simple pain point: *"I can only work on my server via VS Code + SSH 
   unfold in place, every drive on top with how full it is. Text files open in an editor (the
   previous version is kept for an undo, and a file changed meanwhile is never overwritten),
   everything else in a preview; upload from Files or Photos, create, rename, move, copy, unpack,
-  download a folder as a zip, change permissions, delete - system folders and PocketADM's own
-  credentials stay protected.
+  download a folder as a zip, change permissions, delete into a trash that keeps things for 30
+  days - system folders and PocketADM's own credentials stay protected.
 
 - **Update notes that say what changes:** the installed and the new version (read from the
   image's labels or its own `*_VERSION` variables), only the upstream releases in between -
@@ -93,8 +106,10 @@ Born from a simple pain point: *"I can only work on my server via VS Code + SSH 
   with a mobile key bar (esc/tab/ctrl/arrows) and one-tap `docker exec` into any container.
 
 - **App Store:** 45+ curated apps with plain-language "what's in it for me" explanations,
-  one-tap installs as clean compose projects - and it **detects apps you already run**
-  outside PocketADM (shown as *self-managed* instead of installable).
+  installs as clean compose projects you can follow live: a used port is named together with a
+  free one, passwords are generated, and an app that does not start leaves nothing behind. It
+  **detects apps you already run** outside PocketADM (shown as *self-managed* instead of
+  installable).
 
 - **Updates:** registry digest comparison (no pull needed) with priority classification,
   grouped compactly (available / up-to-date / ignored folds), **Update all**, live job logs
@@ -190,7 +205,7 @@ Prefer a prebuilt image? CI publishes a **multi-arch image (amd64 + arm64)** to
 | Tag | What you get |
 | --- | --- |
 | `:latest` | the newest commit on `main` |
-| `:0.26.0` | that exact release (versioned tags exist from v0.23.0 on) - **pin this** if you want to choose when to move |
+| `:0.27.0` | that exact release (versioned tags exist from v0.23.0 on) - **pin this** if you want to choose when to move |
 | `:0.23` | the newest 0.23.x patch |
 
 Pinning a version is the honest default for a server tool: `:latest` means a `docker compose
@@ -216,6 +231,7 @@ on the host and must not answer the open internet in plain HTTP. Publish HTTPS w
 | `HOST_SSH` | `user@host` adds a *real host shell* option to the terminal (mount your SSH key) |
 | `HELMSMAN_WORKDIR` | Working dir for AI tools & terminal (default `/host`) |
 | `HELMSMAN_CATALOG_URL` | Override the online App Store catalog (`""` disables remote fetch) |
+| `HOST_PROPAGATION` | `rprivate` if Docker refuses to start with "not a shared mount" (drives plugged in later then need a restart of PocketADM) |
 | `OLLAMA_HOST` | Point Local AI at a specific Ollama endpoint (otherwise auto-detected) |
 | `HELMSMAN_DEMO` | `1` = read-only public demo with sample data (password `demo`, no host access) |
 
@@ -324,9 +340,11 @@ that is the point of a server manager, the same trust level as Portainer. So:
 - [x] **The server at a glance** (domains, systemd services and timers, cron, drives - found on
   any server), an assistant that reads PocketADM's own records, notes instead of a memory text,
   attachments in the chat, themes - **2.0 / v0.26**
-- [ ] Domain / reverse-proxy automation: choose "reachable at sub.domain.tld" at install
-  time, PocketADM wires up the proxy + DNS (script first, AI agent as fallback)
-- [ ] Backups: scheduled, verifiable snapshots of volumes + configs (biggest gap)
+- [x] **Backups** of every app's data, checked and restorable; **domains** for apps through Nginx
+  Proxy Manager or Caddy; a Home that says what needs you; a trash for files - **v0.27**
+- [ ] The same on the iPhone: Home, backups and publishing as native screens
+- [ ] Create the DNS record of a new domain through the connected provider
+- [ ] Backups to a second place (S3, SFTP), encrypted
 - [ ] Service integrations: read Grafana/Portainer/Uptime-Kuma APIs and render them natively
 - [ ] Scheduled update auto-apply + notification digest
 - [ ] SSH-only bootstrap: enter host + domain + API keys in the app, PocketADM installs
