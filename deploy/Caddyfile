@@ -7,3 +7,6 @@
 	encode zstd gzip
 	reverse_proxy helmsman:8080
 }
+
+# the domains given to other apps in PocketADM
+import /data/pocketadm/*.caddy

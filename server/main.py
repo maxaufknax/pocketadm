@@ -9,19 +9,19 @@ from pydantic import BaseModel
 
 from . import (agents, ai, appbackup, appstore, audit, auth, backups, bootstrap, chats,
                clis, config, demodata, dockerapi, engines, hostuser, integrations, jobs,
-               localai, metrics, permissions, reports, servermap,
+               localai, metrics, permissions, publish, reports, servermap,
                servicegroups, sessions, skills, snapshots, sysinfo, tasks, terminal,
                termsessions, updates)
 from . import (accounts, activity, alerts, channel, gameservers, inventory, memory, signin, suggestions, trash, uploads, watch, webfiles)
 from .routes import (access, apps as app_routes, backups as backup_routes, files as file_routes,
-                     home as home_routes)
+                     home as home_routes, publish as publish_routes)
 
 app = FastAPI(title="Helmsman", docs_url=None, redoc_url=None)
 auth.bootstrap_password()
 auth.install_log_redaction()
 
 authed = Depends(auth.require_auth)
-for _routes in (access, app_routes, backup_routes, file_routes, home_routes):
+for _routes in (access, app_routes, backup_routes, file_routes, home_routes, publish_routes):
     app.include_router(_routes.router)
 app.include_router(file_routes.link_router)
 
@@ -90,6 +90,7 @@ async def _startup():
         watch.start()
         gameservers.start()
         appbackup.start()
+        publish.start()
         tasks.every(3600, trash.purge, "emptying the trash")
         tasks.spawn(appstore.remote_refresher())
         tasks.spawn(localai.reconnect_on_startup())

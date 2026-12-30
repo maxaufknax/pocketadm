@@ -493,6 +493,11 @@ GENERIC_IMAGES = ("mariadb", "mysql", "postgres", "redis", "mongo", "alpine",
                   "busybox", "debian", "ubuntu", "python", "node", "nginx")
 
 
+def _main(containers: list[dict]) -> str:
+    """The container with the app's page: the one that publishes a port."""
+    return next((c["name"] for c in containers if c["ports"]), containers[0]["name"] if containers else "")
+
+
 async def installed() -> dict[str, dict]:
     """Map app_id -> install status for every catalog app.
 
@@ -517,6 +522,7 @@ async def installed() -> dict[str, dict]:
                 "source": "helmsman",
                 "running": any(c["state"] == "running" for c in app_containers),
                 "containers": [c["name"] for c in app_containers],
+                "main": _main(app_containers),
                 "ports": sorted({p["public"] for c in app_containers for p in c["ports"]}),
                 "port": home.web_port(app_containers),
             }
@@ -537,6 +543,7 @@ async def installed() -> dict[str, dict]:
                 "source": "external",
                 "running": any(c["state"] == "running" for c in matches),
                 "containers": [c["name"] for c in matches],
+                "main": _main(matches),
                 "ports": sorted({p["public"] for c in matches for p in c["ports"]}),
                 "port": home.web_port(matches),
             }

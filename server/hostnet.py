@@ -39,6 +39,19 @@ def public_ipv4() -> str:
     return next((a for a in addresses() if ipaddress.ip_address(a).is_global), "")
 
 
+def public_ipv6() -> list[str]:
+    """The server's lasting public IPv6 addresses (not the privacy ones, which
+    change every day)."""
+    out = []
+    for line in _proc("if_inet6").splitlines():
+        cols = line.split()
+        if len(cols) > 4 and cols[3] == "00" and not int(cols[4], 16) & 0x01:
+            address = ipaddress.ip_address(bytes.fromhex(cols[0]))
+            if address.is_global:
+                out.append(str(address))
+    return out
+
+
 def free_port(wanted: int, taken: set[int] | None = None) -> int:
     """`wanted`, or the next port nobody uses."""
     taken = listening() if taken is None else taken

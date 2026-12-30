@@ -138,7 +138,8 @@ def service_meta_for(container: dict) -> dict:
     """Friendly label/icon/category for one container."""
     name = container.get("name", "")
     lower = name.lower()
-    if "helmsman" in lower or "pocketadm" in lower:
+    installed_here = (container.get("compose_project") or "").startswith("helmsman-")   # by the app store
+    if ("helmsman" in lower or "pocketadm" in lower) and not installed_here:
         return {"label": "PocketADM", "icon": "🧭", "category": "Management", "security": True}
     if compose_built(container):
         label = pretty(container.get("compose_service") or name)

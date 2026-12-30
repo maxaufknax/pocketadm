@@ -109,6 +109,7 @@ function installedPart(app, inst) {
   box.append(el("div", { class: "card-actions app-main-actions" },
     url ? el("a", { class: "btn primary iconled", href: url, target: "_blank", rel: "noopener" }, ic("external-link"), " Open") : null,
     el("button", { class: "btn iconled", onclick: () => { closeModal(); openServiceForApp(inst); } }, ic("layout-grid"), " Containers"),
+    el("button", { class: "btn iconled", onclick: () => openPublish(mainContainer(app, inst), app.name) }, ic("globe"), " Address"),
     el("button", { class: "btn iconled", onclick: () => openBackups(inst.containers[0]) }, ic("archive"), " Backups"),
     ours ? el("button", { class: "btn iconled", onclick: () => openApp(app, { form: true }) }, ic("settings"), " Settings") : null));
   if (!url && inst.running) {
@@ -122,6 +123,9 @@ function installedPart(app, inst) {
     ours ? el("button", { class: "btn small danger-ghost iconled", onclick: () => uninstallApp(app) }, ic("trash-2"), " Uninstall") : null));
   return box;
 }
+
+/* The container with the app's page, among its database and helpers. */
+const mainContainer = (app, inst) => inst.main || inst.containers[0];
 
 /* ----------------------------------------------------------- installing */
 
@@ -203,6 +207,13 @@ function afterInstall(app, values, access) {
   for (const f of (app.fields || []).filter((x) => x.secret && !/^DB_/.test(x.key))) {
     box.append(el("div", { class: "secret-row" }, el("span", { class: "muted" }, f.label), el("code", {}, values[f.key]),
       el("button", { class: "btn small", "aria-label": "Copy", onclick: () => { navigator.clipboard?.writeText(values[f.key]); toast("Copied"); } }, ic("copy"))));
+  }
+  if (values.PORT && access === "server") {
+    box.append(el("button", { class: "btn wide iconled", onclick: async () => {
+      try { state.appsData = await api("/apps"); } catch (e) { return failed("", e); }
+      const inst = state.appsData.installed[app.id];
+      if (inst) openPublish(mainContainer(app, inst), app.name);
+    } }, ic("globe"), " Give it an address"));
   }
   if (values.PORT && access === "network") {
     box.append(el("a", { class: "btn primary wide", href: `http://${serverHost()}:${values.PORT}`, target: "_blank", rel: "noopener" }, `Open ${app.name}`));

@@ -21,6 +21,7 @@ container per systemctl call.
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import os
 import re
@@ -188,6 +189,10 @@ def traefik_domains(containers: list[dict], labels_by_name: dict[str, dict]) -> 
 def _attach_services(domains: list[dict], containers: list[dict]) -> None:
     """Which container a domain leads to: by name, or by a published port."""
     names = {c["name"] for c in containers}
+    # compose also answers to the service's name; one that several projects use says nothing
+    services = collections.Counter(c.get("compose_service") for c in containers)
+    by_service = {c["compose_service"]: c["name"] for c in containers
+                  if c.get("compose_service") and services[c["compose_service"]] == 1}
     by_port: dict[int, str] = {}
     for c in containers:
         for p in c.get("ports") or []:
@@ -199,6 +204,8 @@ def _attach_services(domains: list[dict], containers: list[dict]) -> None:
         host = d.get("host", "")
         if host in names:
             d["service"] = host
+        elif host in by_service:
+            d["service"] = by_service[host]
         elif d.get("port") and (host in ("localhost", "127.0.0.1", "host.docker.internal", "")
                                 or re.match(r"^(10|172|192\.168)\.", host)):
             d["service"] = by_port.get(d["port"], "")
@@ -242,6 +249,12 @@ async def _domains(containers: list[dict]) -> list[dict]:
                 found += parse_nginx(open(os.path.join(sites, name), errors="replace").read())
             except OSError:
                 continue
+    # the ones PocketADM set up, in a Caddy whose files are not on the host
+    from . import publish
+    known = {d["domain"] for d in found}
+    found += [{"domain": r["domain"], "target": f"http://{r['container']}:{r['port']}", "host": r["container"], "port": r["port"],
+               "tls": True, "enabled": True, "source": "Caddy", "service": r["container"]}
+              for r in publish.records() if r["kind"] == "caddy" and r["domain"] not in known]
     _attach_services(found, containers)
     seen, out = set(), []
     for d in sorted(found, key=lambda d: (not d["enabled"], d["domain"])):

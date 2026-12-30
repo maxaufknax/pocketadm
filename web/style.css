@@ -515,7 +515,7 @@ a.chip { text-decoration: none; color: var(--accent); }
 }
 .msg.assistant { align-self: flex-start; background: var(--bg2); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
 .msg.assistant code { background: var(--bg3); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
-.msg.assistant pre { background: var(--term-bg); color: var(--term-fg); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; overflow-x: auto; margin: 6px 0; white-space: pre; }
+.msg.assistant pre { background: var(--term-bg); color: var(--term-fg); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; overflow-x: auto; margin: 6px 0; white-space: pre; overflow-wrap: normal; }
 .msg.assistant pre code { background: none; padding: 0; font-size: 12.5px; color: inherit; }
 .msg.assistant h4 { margin: 8px 0 4px; font-size: 14px; color: var(--accent); }
 .msg.assistant ul, .msg.assistant ol { margin: 4px 0 4px 20px; }
@@ -2967,3 +2967,12 @@ details.more[open] > summary { margin-bottom: 8px; }
 .bk-row .btn, .bk-row .switch { flex: none; margin: 0; }
 .app-field .select { width: 100%; margin-top: 5px; }
 .back-link { margin-left: -6px; }
+
+/* ---------- an app's address ---------- */
+.publish > * + * { margin-top: 12px; }
+.publish .install-form { border-top: none; padding-top: 0; }
+.dns { display: flex; align-items: flex-start; gap: 7px; margin: 8px 0 0; font-size: 13px; line-height: 1.4; min-height: 18px; }
+.dns svg.i { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+.dns.good { color: var(--accent2); }
+.dns.bad { color: var(--warn); }
+.publish .codeblock { margin: 0; padding: 12px; overflow-x: auto; border-radius: 12px; background: var(--bg3); font: 12.5px/1.5 var(--mono, monospace); white-space: pre; overflow-wrap: normal; }
