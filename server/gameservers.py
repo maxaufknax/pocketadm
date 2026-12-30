@@ -21,7 +21,7 @@ import re
 import struct
 import time
 
-from . import config
+from . import config, tasks
 
 INTERVAL = 30            # seconds between looks
 FAILS_FOR_DOWN = 3       # a missed ping is a GC pause, three in a row is down
@@ -283,4 +283,4 @@ def start() -> None:
     global _task
     if config.DEMO or (_task and not _task.done()):
         return
-    _task = asyncio.ensure_future(_loop())
+    _task = tasks.spawn(_loop())

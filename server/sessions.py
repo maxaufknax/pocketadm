@@ -31,7 +31,7 @@ import os
 import time
 
 from . import (agents, ai, audit, chats, cmdpolicy, config, discovery, engines, permissions,
-               push, servermap, uploads)
+               push, servermap, tasks, uploads)
 
 # events that make up the replayable in-flight turn (see Session.live_events)
 _LIVE_KINDS = {"text", "thinking", "thinking_block", "tool_request",
@@ -269,7 +269,7 @@ class Session:
             # a message sent while paused both steers and resumes the agent
             self.resume_continue()
         elif not self.running:
-            self.run_task = asyncio.ensure_future(self._runner())
+            self.run_task = tasks.spawn(self._runner())
 
     # --------------------------------------------------------------- runner
 
@@ -644,7 +644,7 @@ class Session:
         if not (au["push"] and url):
             return
         name = config.get_server_name() or "Helmsman"
-        asyncio.ensure_future(agents._push_ntfy(url, status, f"{name}: {title}", body))
+        tasks.spawn(agents._push_ntfy(url, status, f"{name}: {title}", body))
 
     async def _report_new_services(self, before_ids: set) -> None:
         try:

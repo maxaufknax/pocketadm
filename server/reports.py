@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from . import ai, config, dockerapi, permissions, store, sysinfo, updates
+from . import ai, config, dockerapi, permissions, store, sysinfo, tasks, updates
 
 REPORTS_DIR = config.DATA_DIR / "reports"
 REPORTS_DIR.mkdir(exist_ok=True)
@@ -698,4 +698,4 @@ async def _scheduler_loop() -> None:
 def start_scheduler() -> None:
     global _scheduler_task
     if _scheduler_task is None or _scheduler_task.done():
-        _scheduler_task = asyncio.ensure_future(_scheduler_loop())
+        _scheduler_task = tasks.spawn(_scheduler_loop())

@@ -6,7 +6,7 @@ so a public demo instance can show the full UI without touching a real host.
 import random
 import time
 
-from . import config
+from . import config, tasks
 
 _NOW = time.time()
 
@@ -301,7 +301,7 @@ def start_activity() -> None:
             activity.push(cat, kind, title, detail=detail, severity=sev, target=target,
                           source="demo")
 
-    asyncio.ensure_future(ticker())
+    tasks.spawn(ticker())
 
 
 def accounts() -> dict:

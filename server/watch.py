@@ -38,7 +38,7 @@ from datetime import datetime
 import httpx
 
 from . import (accounts, activity, agents, ai, audit, channel, config, engines, probes, push,
-               store)
+               store, tasks)
 
 STATE_FILE = config.DATA_DIR / "watch_state.json"
 
@@ -1236,7 +1236,7 @@ async def answer() -> dict | None:
     push.notify("Watch", text, kind="watch", importance="info", thread="watch",
                 data={"message": msg["id"]})
     if any(m["role"] == "user" and m["t"] > started for m in channel.conversation(40)):
-        asyncio.ensure_future(answer())
+        tasks.spawn(answer())
     return msg
 
 
@@ -1404,7 +1404,7 @@ async def _scheduler() -> None:
 def start() -> None:
     global _task
     if _task is None or _task.done():
-        _task = asyncio.ensure_future(_scheduler())
+        _task = tasks.spawn(_scheduler())
 
 
 # ------------------------------------------------------------------ status for the app

@@ -10,6 +10,8 @@ import secrets
 import time
 from typing import AsyncIterator, Awaitable, Callable
 
+from . import tasks
+
 _jobs: dict[str, "Job"] = {}
 MAX_JOBS = 40
 HISTORY_KEEP = 300      # finished jobs kept on disk, for "how did the update go?"
@@ -130,7 +132,7 @@ def start(title: str, kind: str, work: Callable[[Job], Awaitable[None]]) -> Job:
         except Exception as e:
             job.finish(False, f"✗ {type(e).__name__}: {e}")
 
-    asyncio.ensure_future(runner())
+    tasks.spawn(runner(), f"job:{kind}")
     return job
 
 

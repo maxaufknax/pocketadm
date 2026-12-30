@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from . import ai, audit, cmdpolicy, config, store
+from . import ai, audit, cmdpolicy, config, store, tasks
 
 NOTIF_FILE = config.DATA_DIR / "notifications.json"
 MAX_NOTIFICATIONS = 120
@@ -407,7 +407,7 @@ async def run_loop(loop: dict, trigger: str = "schedule") -> dict | None:
 def start_scheduler() -> None:
     global _scheduler_task
     if _scheduler_task is None:
-        _scheduler_task = asyncio.ensure_future(_scheduler())
+        _scheduler_task = tasks.spawn(_scheduler())
 
 
 async def _scheduler() -> None:
@@ -419,7 +419,7 @@ async def _scheduler() -> None:
                     continue
                 due = loop.get("last_run", 0) + loop["interval_min"] * 60
                 if time.time() >= due and loop["id"] not in _running:
-                    asyncio.ensure_future(run_loop(loop))
+                    tasks.spawn(run_loop(loop))
         except Exception:
             pass
         await asyncio.sleep(60)

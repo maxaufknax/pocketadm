@@ -12,7 +12,7 @@ import json
 import time
 from collections import deque
 
-from . import activity, config, store, sysinfo
+from . import activity, config, store, sysinfo, tasks
 
 INTERVAL = 10
 HISTORY = deque(maxlen=720)  # 720 × 10s = 2h
@@ -144,7 +144,7 @@ def start() -> None:
     global _task
     if _task is None or _task.done():
         _load_long()
-        _task = asyncio.ensure_future(_loop())
+        _task = tasks.spawn(_loop())
 
 
 def history(minutes: int = 60) -> list[dict]:

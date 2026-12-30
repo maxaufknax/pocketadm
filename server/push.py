@@ -22,7 +22,7 @@ import time
 
 import httpx
 
-from . import config, store
+from . import config, store, tasks
 
 DEVICES_FILE = config.DATA_DIR / "push_devices.json"
 DEFAULT_RELAY = "https://pocketadm.com/push"
@@ -195,7 +195,7 @@ def notify(title: str, body: str, **kwargs) -> None:
         asyncio.get_running_loop()
     except RuntimeError:
         return
-    asyncio.ensure_future(_quiet(send(title, body, **kwargs)))
+    tasks.spawn(_quiet(send(title, body, **kwargs)))
 
 
 async def _quiet(coro) -> None:

@@ -38,7 +38,7 @@ import termios
 import time
 import urllib.parse
 
-from . import audit, clis, config, engines
+from . import audit, clis, config, engines, tasks
 
 FLOW_TTL = 15 * 60
 FLOWS: dict[str, "Flow"] = {}
@@ -157,7 +157,7 @@ async def start(engine: str) -> Flow:
         finally:
             _kill(flow)
 
-    flow.task = asyncio.ensure_future(run())
+    flow.task = tasks.spawn(run())
     return flow
 
 

@@ -22,6 +22,8 @@ import os
 import shutil
 import uuid
 
+from . import tasks
+
 HELPER_IMAGE = os.environ.get("HELMSMAN_IMAGE", "helmsman:latest")
 HOST = "/host"
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -67,7 +69,7 @@ async def run(command: str, timeout: int = 60, cwd: str | None = None) -> tuple[
     except asyncio.TimeoutError:
         proc.kill()
         # killing the docker CLI client does not stop the helper container
-        asyncio.get_running_loop().create_task(_reap(name))
+        tasks.spawn(_reap(name))
         return 124, f"[timed out after {timeout}s]"
     return proc.returncode or 0, out.decode("utf-8", "replace")
 

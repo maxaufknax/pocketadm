@@ -25,7 +25,7 @@ import secrets
 import time
 from datetime import datetime
 
-from . import config, store
+from . import config, store, tasks
 
 FILE = config.DATA_DIR / "activity.jsonl"
 MAX_LINES = 6000
@@ -193,7 +193,7 @@ _AUDIT_TITLES = {
     "ai_signin": "AI account connected", "ai_signout": "AI account disconnected",
     "file_edit": "File saved", "file_create": "File created", "file_restore": "File restored",
     "file_mkdir": "Folder created", "file_upload": "File uploaded", "file_rename": "Renamed",
-    "file_move": "Moved", "file_copy": "Copied", "file_delete": "Deleted",
+    "file_move": "Moved", "file_copy": "Copied", "file_delete": "Deleted", "file_trash": "Moved to the trash",
     "file_chmod": "Permissions changed", "file_extract": "Archive unpacked",
     "watch_save": "Watch settings changed", "watch_run": "Watch asked to look",
 }
@@ -612,5 +612,5 @@ def start() -> None:
     except (OSError, ValueError):
         pass
     if not _tasks:
-        _tasks.append(asyncio.ensure_future(_logs_loop()))
-        _tasks.append(asyncio.ensure_future(_docker_loop()))
+        _tasks.append(tasks.spawn(_logs_loop()))
+        _tasks.append(tasks.spawn(_docker_loop()))
