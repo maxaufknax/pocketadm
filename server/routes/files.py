@@ -13,10 +13,12 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from .. import audit, config, demodata, files, trash
+from .. import audit, auth, config, demodata, files, trash
 from . import authed
 
 router = APIRouter(dependencies=[authed])
+# opened by the browser itself: the ticket in the link is the permission
+link_router = APIRouter()
 
 # sent along with an error the apps can offer a way out of
 NO_TRASH = {"X-PocketADM-Code": "no-trash"}
@@ -101,6 +103,34 @@ async def fs_archive(path: str):
                         content_disposition_type="attachment",
                         background=BackgroundTask(shutil.rmtree, os.path.dirname(out),
                                                   ignore_errors=True))
+
+
+class LinkBody(BaseModel):
+    path: str
+    download: bool = False
+    zip: bool = False
+
+
+@router.post("/api/fs/link")
+async def fs_link(body: LinkBody, request: Request):
+    """A link to one file (or a folder as zip) the browser can open by itself:
+    to save it without loading it into memory, or to play it."""
+    if body.zip:
+        await _do(files.resolve, body.path)
+    else:
+        await _do(files.raw_path, body.path)
+    ticket = auth.issue_file_link(request.state.device, body.model_dump())
+    return {"url": f"/api/fs/open?ticket={ticket}"}
+
+
+@link_router.get("/api/fs/open")
+async def fs_open(ticket: str = ""):
+    what = auth.file_link(ticket)
+    if not what:
+        raise HTTPException(403, "this link has expired — open the file again")
+    if what["zip"]:
+        return await fs_archive(what["path"])
+    return await fs_raw(what["path"], what["download"])
 
 
 @router.get("/api/fs/usage")

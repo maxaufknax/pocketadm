@@ -1,200 +1,6 @@
-/* PocketADM SPA */
+/* PocketADM - the pages: Home, chat, terminal, apps, settings. Loaded last; it
+   starts the app. */
 "use strict";
-
-const $ = (sel) => document.querySelector(sel);
-const $$ = (sel) => [...document.querySelectorAll(sel)];
-
-/* -------------------------------------------------- multi-server store */
-/* PocketADM can talk to more than one server. Each record is
-   { id, name, base, token, demo? } where base "" means "the instance that
-   served this app" (relative URLs). The active server's token backs
-   state.token, so every api()/wsUrl() call transparently targets it. */
-
-const servers = {
-  all: JSON.parse(localStorage.getItem("helmsman_servers") || "[]"),
-  activeId: localStorage.getItem("helmsman_active") || "",
-};
-
-// migrate a pre-multi-server single token into a "local" record
-(() => {
-  const legacy = localStorage.getItem("helmsman_token");
-  if (legacy && !servers.all.some((s) => s.id === "local")) {
-    servers.all.unshift({ id: "local", name: "This server", base: "", token: legacy });
-    if (!servers.activeId) servers.activeId = "local";
-    localStorage.removeItem("helmsman_token");
-    persistServers();
-  }
-})();
-
-function persistServers() {
-  localStorage.setItem("helmsman_servers", JSON.stringify(servers.all));
-  localStorage.setItem("helmsman_active", servers.activeId);
-}
-function activeServer() {
-  return servers.all.find((s) => s.id === servers.activeId) || servers.all[0] || null;
-}
-function apiBase() {
-  const s = activeServer();
-  return s && s.base ? s.base.replace(/\/+$/, "") : "";
-}
-function serverHost() {
-  const s = activeServer();
-  try { return s && s.base ? new URL(s.base).hostname : location.hostname; }
-  catch { return location.hostname; }
-}
-function setActiveToken(token) {
-  const s = activeServer();
-  if (s) { s.token = token; persistServers(); }
-}
-function upsertLocalServer(token) {
-  let s = servers.all.find((x) => x.id === "local");
-  if (!s) { s = { id: "local", name: "This server", base: "", token }; servers.all.unshift(s); }
-  else s.token = token;
-  servers.activeId = "local";
-  persistServers();
-}
-function addRemoteServer(base, token, name, demo) {
-  base = base.replace(/\/+$/, "");
-  let s = servers.all.find((x) => x.base === base);
-  if (!s) { s = { id: "srv-" + Math.random().toString(36).slice(2, 8), base }; servers.all.push(s); }
-  Object.assign(s, { token, name: name || s.name || base, demo: !!demo });
-  servers.activeId = s.id;
-  persistServers();
-  return s;
-}
-
-const state = {
-  view: "home",
-  healthView: "updates",
-  aiConfigured: false,
-  me: null,
-  chatWs: null,
-  chatId: localStorage.getItem("helmsman_chat") || "",
-  chatMode: "agent",
-  chatModel: "",       // "provider|model"
-  chatWorkdir: "",
-  chatThinking: false,
-  chatRunning: false,
-  termWs: null,
-  term: null,
-  fitAddon: null,
-  ctrlArmed: false,
-  termContext: "local",
-  termSessionId: "",       // server-side session this device is attached to
-  termTitle: "",           // its human label (shown in the toolbar)
-  termTargets: null,       // grouped picker data (cached)
-  termFont: +(localStorage.getItem("pocketadm_term_font") || 13.5),
-  termReconnect: null,     // pending auto-reconnect timer
-  termWantOpen: false,     // did the user leave the terminal on purpose?
-  dashTimer: null,
-  streamEl: null,
-  streamRaw: "",
-  thinkEl: null,
-  thinkRaw: "",
-  containers: [],
-  appsView: "installed",
-  appsData: null,
-  updates: null,
-  svcGroup: localStorage.getItem("helmsman_svc_group") || "category", // category | stack | flat
-  svcClosed: new Set(JSON.parse(localStorage.getItem("helmsman_svc_closed") || "[]")),
-};
-
-// token always reflects the active server, so callers stay server-agnostic
-Object.defineProperty(state, "token", { get: () => activeServer()?.token || "" });
-
-/* ---------------------------------------------------------- helpers */
-
-async function api(path, opts = {}) {
-  const res = await fetch(apiBase() + "/api" + path, {
-    ...opts,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Bearer " + state.token,
-      ...(opts.headers || {}),
-    },
-  });
-  if (res.status === 401) { onAuthLost(); throw new Error("unauthorized"); }
-  if (!res.ok) {
-    let msg = res.statusText;
-    try { msg = (await res.json()).detail || msg; } catch {}
-    throw new Error(msg);
-  }
-  return res.json();
-}
-
-// A WebSocket cannot carry an Authorization header, so its credential travels
-// in the URL — and URLs land in reverse-proxy access logs. Instead of the
-// 30-day token, connect with a single-use ticket that expires in seconds
-// (POST /api/ws/ticket). Only a server that predates tickets (404/405 — an
-// older box in the multi-server list) still gets the token itself.
-async function wsUrl(path, params = {}) {
-  const base = apiBase();
-  let origin;
-  if (base) {
-    const u = new URL(base);
-    origin = (u.protocol === "https:" ? "wss:" : "ws:") + "//" + u.host;
-  } else {
-    origin = (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host;
-  }
-  const res = await fetch(base + "/api/ws/ticket", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + state.token },
-  });
-  let cred;
-  if (res.ok) {
-    cred = { ticket: (await res.json()).ticket };
-  } else if (res.status === 404 || res.status === 405) {
-    cred = { token: state.token };
-  } else if (res.status === 401) {
-    onAuthLost();
-    throw new Error("unauthorized");
-  } else {
-    throw new Error("could not open a live connection (" + res.status + ")");
-  }
-  const qs = new URLSearchParams({ ...cred, ...params });
-  return `${origin}${path}?${qs}`;
-}
-
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === "class") node.className = v;
-    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else node.setAttribute(k, v);
-  }
-  for (const c of children.flat()) {
-    if (c == null) continue;
-    node.append(c.nodeType ? c : document.createTextNode(c));
-  }
-  return node;
-}
-
-function fmtBytes(b) {
-  if (!b && b !== 0) return "–";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  while (b >= 1024 && i < units.length - 1) { b /= 1024; i++; }
-  return b.toFixed(b >= 100 || i === 0 ? 0 : 1) + " " + units[i];
-}
-
-function fmtRate(b) { return fmtBytes(b) + "/s"; }
-
-function fmtUptime(s) {
-  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
-}
-
-function fmtTokens(n) {
-  return n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
-}
-
-function timeAgo(ts) {
-  const s = Math.max(0, Date.now() / 1000 - ts);
-  if (s < 90) return "just now";
-  if (s < 5400) return Math.round(s / 60) + " min ago";
-  if (s < 129600) return Math.round(s / 3600) + " h ago";
-  return Math.round(s / 86400) + " d ago";
-}
 
 /* ---------------------------------------------------------- theming */
 
@@ -316,6 +122,12 @@ function tintFor(text) {
   return "tint-" + (h % 7);
 }
 
+function hueOf(text) {
+  let h = 0;
+  for (const c of text.split(" ")[0].toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+
 function iconTile(icon, category, size = "", brandHint = "") {
   const slug = brandHint ? brandSlug(brandHint) : null;
   if (slug) {
@@ -323,6 +135,9 @@ function iconTile(icon, category, size = "", brandHint = "") {
     tile.append(brandSvg(slug));
     return tile;
   }
+  // an app without a known logo gets its initial: a dozen equal boxes tell nothing apart
+  const letter = iconName(icon || "") === "package" && brandHint.trim().match(/[\p{L}\p{N}]/u);
+  if (letter) return el("span", { class: `tile-icon ${size} letter`, style: `--hue:${hueOf(brandHint.trim())}` }, letter[0].toUpperCase());
   return el("span", { class: `tile-icon ${size} ${tintFor(category)}` }, ic(icon || "package"));
 }
 
@@ -404,39 +219,10 @@ function mdDiv(text, cls = "") {
 
 /* ---------------------------------------------------------- modal */
 
-function openModal(title, bodyNode) {
-  $("#modal-title").textContent = title;
-  const body = $("#modal-body");
-  body.innerHTML = "";
-  body.append(bodyNode);
-  $("#modal").classList.remove("hidden");
-}
-function setModalBody(node) {
-  $("#modal-body").innerHTML = "";
-  $("#modal-body").append(node);
-}
-function closeModal() {
-  $("#modal").classList.add("hidden");
-  $("#modal").classList.remove("modal-tall");
-  // Anything holding a device open while it is on screen (the pairing
-  // scanner's camera) has to hear about *every* way out, not just the ✕.
-  window.dispatchEvent(new Event("pocketadm-modal-closed"));
-}
-$("#modal-close").addEventListener("click", closeModal);
-$("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
+initSheet();       // openModal, closeModal, toast, ask: see ui.js
 
 /* haptic feedback — native.js decides what the device can actually do */
 function hap(kind) { window.PocketNative && window.PocketNative.haptic(kind); }
-
-let toastTimer = null;
-function toast(msg) {
-  let t = $("#toast");
-  if (!t) { t = el("div", { id: "toast", class: "toast" }); document.body.append(t); }
-  t.textContent = msg;
-  t.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
-}
 
 /* ------------------------------------------------ ask the AI anywhere */
 
@@ -643,7 +429,9 @@ $("#settings-back").addEventListener("click", () => popSettings());
 
 /* ---------------------------------------------------------- auth */
 
-function logout() {
+async function logout() {
+  // ends the sign-in on the server too: a copied token must be worth nothing
+  await Promise.race([api("/logout", { method: "POST" }).catch(() => {}), new Promise((r) => setTimeout(r, 2500))]);
   // sign out of the active server; drop remotes entirely, just clear local's token
   const s = activeServer();
   if (s && s.id !== "local") {
@@ -829,7 +617,7 @@ function popSettings(fromDrag) {
   if (!fromDrag) hap("light");
   const done = () => {
     v.classList.remove("pop-out");
-    showView("home");
+    backToHome();
   };
   v.addEventListener("animationend", done, { once: true });
   // animationend never fires if the animation is off (reduced motion, or the
@@ -837,12 +625,43 @@ function popSettings(fromDrag) {
   setTimeout(() => { if (v.classList.contains("pop-out")) done(); }, 400);
 }
 
+/* What a page currently shows, as the second part of its address. */
+function viewSub(name) {
+  if (name === "health") return state.healthView === "checks" ? "checks" : "";
+  if (name === "apps") return state.appsView === "store" ? "store" : "";
+  if (name === "settings") return localStorage.getItem(SETTINGS_KEY) || "";
+  if (name === "files") return filesState.path;
+  return "";
+}
+
+/* Open a page from its address: back/forward, a reload, a bookmark. */
+nav.show = (name, sub) => {
+  if (name === "health") openHealth(sub === "checks" ? "checks" : "updates");
+  else if (name === "apps") openApps(sub === "store" ? "store" : "installed");
+  else if (name === "settings") {
+    if (SETTINGS_GROUPS.some((g) => g.id === sub)) localStorage.setItem(SETTINGS_KEY, sub);
+    if (state.view === "settings") selectSettingsGroup(sub); else pushSettings();
+  }
+  else if (name === "files") openFiles(sub && !sub.startsWith("/") ? "/" + sub : sub);
+  else if (name === "inventory") openInventory();
+  else if (name === "watch") openWatch();
+  else if (document.getElementById("view-" + name)) showView(name);
+  else showView("home");
+};
+
+/* Leaving a pushed page. If Home is the step before it, this *is* going back. */
+function backToHome() {
+  if (!nav.up("home")) return showView("home");
+  nav.quiet = true;
+  try { showView("home"); } finally { nav.quiet = false; }
+}
+
 function showView(name) {
   state.view = name;
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + name));
   // Settings has no tab of its own, so it leaves Home lit: it is a page you
   // pushed from there and will come back to, which is what the tab should say.
-  const tabFor = (name === "settings" || name === "watch") ? "home" : name;
+  const tabFor = ["settings", "watch", "inventory", "files"].includes(name) ? "home" : name;
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === tabFor));
   // The topbar belongs to Home and Settings — the two views the push/pop moves
   // between, which must share chrome or the page jumps by the bar's height as it
@@ -855,6 +674,8 @@ function showView(name) {
   document.body.classList.toggle("at-watch", name === "watch");
   document.body.classList.toggle("at-sheet", isSheet);
   if (name !== "watch") clearTimeout(watchState.poll);
+  nav.at(name, viewSub(name));
+  document.title = pageTitle(name);
   if (name === "home") refreshLive();
   if (name === "settings") loadSettings();
   if (name === "terminal") initTerminal();
@@ -870,7 +691,19 @@ function showView(name) {
     }
   }
 }
-$$(".tab").forEach((t) => t.addEventListener("click", () => showView(t.dataset.view)));
+/* Tapping the tab you are on scrolls back to its top. */
+$$(".tab").forEach((t) => t.addEventListener("click", () => {
+  const same = state.view === t.dataset.view;
+  if (same && !["terminal", "vibe"].includes(state.view)) $("#view-" + state.view).scrollTo({ top: 0, behavior: "smooth" });
+  if (!same) showView(t.dataset.view);
+}));
+
+function pageTitle(name) {
+  const page = { vibe: "Vibe", terminal: "Terminal", health: "Health", apps: "Apps", settings: "Settings",
+                 watch: "Watch", inventory: "Server overview", files: "Files" }[name];
+  const host = state.me ? state.me.server_name || state.me.hostname : "";
+  return [page, host, "PocketADM"].filter(Boolean).join(" · ");
+}
 
 /* ---------------------------------------------------------- dashboard */
 
@@ -882,8 +715,7 @@ const LIVE_VIEWS = ["home", "health", "apps"];
 
 async function refreshLive() {
   const wantVitals = state.view === "home";
-  // Home doesn't list services, but its glance counts them.
-  const wantServices = state.view === "apps" || state.view === "home";
+  const wantServices = state.view === "apps";
   try {
     if (wantVitals) { state.system = await api("/system"); renderVitals(state.system); }
     if (wantServices) {
@@ -895,19 +727,26 @@ async function refreshLive() {
         else renderServices();
       }
     }
-    $("#conn-dot").className = "dot ok";
+    setOnline(true);
   } catch (e) {
-    $("#conn-dot").className = "dot bad";
+    setOnline(false);
   }
   // Deliberately outside the fetch try: a rendering bug in the glance must not
   // masquerade as "your server is unreachable" (it did exactly that once).
   if (state.view === "home") {
-    try { renderGlance(); renderHomeActivity(); }
-    catch (e) { console.error("glance render failed", e); }
+    try {
+      renderShortcuts(); renderHomeActivity();
+      if (!homeState.data || Date.now() / 1000 - homeState.data.time > 45) loadHome(); else renderHome();
+    } catch (e) { console.error("Home could not be drawn", e); }
   }
   clearTimeout(state.dashTimer);
-  if (LIVE_VIEWS.includes(state.view)) state.dashTimer = setTimeout(refreshLive, 6000);
+  // nobody is looking: stop asking, and catch up the moment somebody is
+  if (LIVE_VIEWS.includes(state.view) && !document.hidden) state.dashTimer = setTimeout(refreshLive, 6000);
 }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearTimeout(state.dashTimer);
+  else if (state.me && LIVE_VIEWS.includes(state.view)) refreshLive();
+});
 
 function renderVitals(s) {
   try {
@@ -936,56 +775,17 @@ function renderVitals(s) {
   }
 }
 
-/* Home's glance. Everything here is a doorway: it summarises what the other
-   tabs own and hands you off to the one holding the detail. The vitals are not
-   among them — their tiles sit directly above, so a row restating them would
-   just be a second copy of the same numbers. */
-function renderGlance() {
+/* Home's lower half: the pages that have no tab of their own. */
+function renderShortcuts() {
   const box = $("#home-glance");
-  if (!box) return;
-  const cs = state.containers || [];
-  const running = cs.filter((c) => (c.state || c.status || "").toLowerCase().includes("run")).length;
-  // /updates answers { docker: [...] } — not a bare list
-  const ups = ((state.updates && state.updates.docker) || []).filter((u) => u.update_available).length;
-  const rep = state.report || null;
-  const score = rep && rep.score ? rep.score : null;
-  const scoreLabel = { ok: "all clear", warn: "needs a look", crit: "needs attention" }[score] || "not run yet";
-
-  const row = (opts) => el("button", { class: "glance-row", onclick: opts.go },
-    el("span", { class: "tile-icon sm " + (opts.tint || "tint-1"), "data-icon": opts.icon }),
-    el("div", { class: "glance-main" },
-      el("div", { class: "glance-title" }, opts.title),
-      el("div", { class: "glance-sub" }, opts.sub)),
-    el("span", { class: "glance-chev", "data-icon": "chevron-right" }));
-
-  box.innerHTML = "";
+  if (box.children.length) return;
+  const tile = (icon, title, sub, go) => el("button", { class: "shortcut", onclick: go }, el("span", { class: "tile-icon sm tint-0" }, ic(icon)),
+    el("span", { class: "grow" }, el("span", { class: "card-title" }, title), el("span", { class: "card-sub" }, sub)));
   box.append(
-    row({ icon: "blocks", tint: "tint-1",
-      title: cs.length ? `${running} of ${cs.length} running` : "Programs",
-      sub: "Everything installed on this server, and the store", go: () => showView("apps") }),
-    // "Up to date" would be a lie before /updates has ever answered — the
-    // registry check is expensive and only runs when you open Health, so say
-    // what we actually know.
-    row({ icon: "refresh-cw", tint: ups ? "tint-3" : "tint-1",
-      title: !state.updates ? "Updates"
-        : ups ? `${ups} update${ups === 1 ? "" : "s"} available` : "Everything up to date",
-      sub: !state.updates ? "Check what's out of date"
-        : "Apply here, in the terminal, or with the agent",
-      go: () => { showView("health"); selectHealthView("updates"); } }),
-    row({ icon: "shield", tint: score === "crit" ? "tint-3" : "tint-2",
-      title: "Security checks: " + scoreLabel,
-      sub: "What your background agents found",
-      go: () => { showView("health"); selectHealthView("checks"); } }),
-    row({ icon: "map", tint: "tint-4",
-      title: "Server overview",
-      sub: "Domains, services, timers, cron and drives",
-      go: openInventory }),
-    row({ icon: "folder", tint: "tint-5",
-      title: "Files",
-      sub: "Browse, edit, upload and manage files",
-      go: openFiles }),
-  );
-  hydrateIcons(box);
+    tile("folder", "Files", "Browse, edit, upload", () => openFiles()),
+    tile("hard-drive", "Drives", "What fills them", openStorage),
+    tile("map", "Overview", "Domains, services, timers", openInventory),
+    tile("activity", "Activity", "Everything that happened", () => openActivity()));
 }
 
 /* The last things the background agents found, on Home instead of only behind
@@ -1764,8 +1564,8 @@ async function showContainerDetail(c) {
   const actions = el("div", { class: "card-actions", style: "margin:0 0 12px" });
   const act = async (action) => {
     try { await api(`/containers/${c.id}/${action}`, { method: "POST" }); }
-    catch (e) { alert(`${action} failed: ${e.message}`); }
-    closeModal(); refreshDashboard();
+    catch (e) { failed(`Could not ${action}`, e); }
+    closeModal(); refreshLive();
   };
   if (d.state === "running") {
     actions.append(
@@ -1776,8 +1576,8 @@ async function showContainerDetail(c) {
   }
   actions.append(el("button", { class: "btn small", onclick: () => showLogs(c) }, "logs"));
   if (d.state === "running") {
-    actions.append(el("button", { class: "btn small", title: "open a shell inside this container",
-      onclick: () => openTerminalFor(c), class: "btn small iconled" }, ic("terminal"), " terminal"));
+    actions.append(el("button", { class: "btn small iconled", title: "open a shell inside this container",
+      onclick: () => openTerminalFor(c) }, ic("terminal"), " terminal"));
   }
   if (upd?.update_available) {
     actions.append(el("button", {
@@ -1899,8 +1699,8 @@ async function showServiceUnit(u) {
     const targets = u.members.filter((m) =>
       action === "start" ? m.state !== "running" : m.state === "running");
     try { await Promise.all(targets.map((m) => api(`/containers/${m.id}/${action}`, { method: "POST" }))); }
-    catch (e) { alert(`${action} failed: ${e.message}`); }
-    closeModal(); refreshDashboard();
+    catch (e) { failed(`Could not ${action}`, e); }
+    closeModal(); refreshLive();
   };
   const actions = el("div", { class: "card-actions", style: "margin:0 0 12px" });
   if (anyStopped) actions.append(el("button", { class: "btn small primary",
@@ -2007,7 +1807,7 @@ function confirmRemoveContainers(members, label) {
         closeModal();
         toast(`Removed ${label}`);
         state.appsData = null;               // installed-map may have changed
-        refreshDashboard();
+        refreshLive();
       } }, `Remove${members.length > 1 ? " all" : ""}`),
       el("button", { class: "btn", onclick: closeModal }, "Cancel")),
     status);
@@ -2307,14 +2107,16 @@ function setChatTitle(title) {
 
 /* rename a chat (used from the header title and the chat list) */
 async function renameChat(chatId, current, after) {
-  const title = prompt("Name this chat:", current === "New chat" ? "" : current || "");
-  if (title == null) return;
+  const answer = await ask({ title: "Rename chat", ok: "Rename",
+    input: { value: current === "New chat" ? "" : current || "", placeholder: "New chat", check: () => "" } });
+  if (!answer) return;
+  const title = answer.value;
   try {
     await api(`/chats/${chatId}/rename`, { method: "POST",
-      body: JSON.stringify({ title: title.trim() }) });
-    if (chatId === state.chatId) setChatTitle(title.trim() || "New chat");
+      body: JSON.stringify({ title }) });
+    if (chatId === state.chatId) setChatTitle(title || "New chat");
     if (after) after();
-  } catch (e) { toast(e.message); }
+  } catch (e) { failed("Not renamed", e); }
 }
 
 $("#chat-title").addEventListener("click", () => {
@@ -2340,8 +2142,8 @@ async function openChatList() {
     let r;
     try { r = await api("/chats"); }
     catch (e) { body.append(el("div", { class: "error" }, e.message)); return; }
-    body.append(el("button", { class: "btn primary wide", style: "margin-bottom:10px",
-      onclick: () => { closeModal(); showView("vibe"); newChat(); }, class: "btn primary wide iconled" }, ic("plus"), " Start a new chat"));
+    body.append(el("button", { class: "btn primary wide iconled", style: "margin-bottom:10px",
+      onclick: () => { closeModal(); showView("vibe"); newChat(); } }, ic("plus"), " Start a new chat"));
     const active = r.chats.filter((c) => !c.archived);
     const archived = r.chats.filter((c) => c.archived);
     const row = (c) => {
@@ -2361,8 +2163,9 @@ async function openChatList() {
             render();
           } }, c.archived ? ic("archive-restore") : ic("archive")),
         el("button", { class: "btn small", title: "delete", onclick: async () => {
-          if (!confirm(`Delete chat "${c.title}"?`)) return;
-          await api(`/chats/${c.id}`, { method: "DELETE" });
+          if (!(await sure("Delete this chat?", `“${c.title || "New chat"}” and everything in it is gone for good.`, "Delete"))) return;
+          try { await api(`/chats/${c.id}`, { method: "DELETE" }); }
+          catch (e) { failed("Not deleted", e); return; }
           if (c.id === state.chatId) newChat();
           render();
         } }, ic("trash-2")));
@@ -2590,7 +2393,7 @@ $("#default-ws-change").addEventListener("click", () => openFolderPicker({
         body: JSON.stringify({ path }) });
       if (state.me) state.me.default_workspace = r.default_workspace;
       setDefaultWsLabel(r.default_workspace);
-    } catch (e) { alert(e.message); }
+    } catch (e) { failed("", e); }
   },
 }));
 
@@ -2771,14 +2574,14 @@ function renderServiceCards(items) {
       port ? `port ${port}` : null].filter(Boolean).join(" · ");
     const actions = el("div", { class: "svc-actions" });
     if (port) {
-      actions.append(el("button", { class: "btn small primary", onclick: () =>
-        window.open(`http://${serverHost()}:${port}`, "_blank"), class: "btn small primary iconled" }, ic("arrow-up-right"), " Open"));
+      actions.append(el("button", { class: "btn small primary iconled", onclick: () =>
+        window.open(`http://${serverHost()}:${port}`, "_blank") }, ic("arrow-up-right"), " Open"));
     }
-    actions.append(el("button", { class: "btn small ai", onclick: () => openVibeWith(
+    actions.append(el("button", { class: "btn small ai iconled", onclick: () => openVibeWith(
       `The service "${s.label}" (container ${s.container}${port ? `, port ${port}` : ""}) is now ` +
       `running. Please finish setting it up properly for production: make sure it restarts on ` +
       `boot, put it behind my reverse proxy with HTTPS if I have one (otherwise tell me my ` +
-      `options), and explain how to back up its data.`), class: "btn small ai iconled" }, ic("sparkles"), " Finish setup"));
+      `options), and explain how to back up its data.`) }, ic("sparkles"), " Finish setup"));
     actions.append(el("button", { class: "btn small", onclick: () =>
       showLogs({ id: s.id, name: s.container, service: { icon: s.icon, label: s.label } }) }, "Logs"));
     log.append(el("div", { class: "svc-detected" },
@@ -2808,6 +2611,10 @@ function handleChatEvent(ev) {
     applyPaused(!!ev.paused, ev.pause || {});
     if (ev.running && ev.live) ev.live.forEach(handleChatEvent);  // replay in-flight turn
     return;
+  } else if (ev.type === "chat_deleted") {
+    if (ev.id !== state.chatId) return;
+    toast("This chat was deleted on another device");
+    newChat();
   } else if (ev.type === "chat_meta") {
     state.chatId = ev.id;
     localStorage.setItem("helmsman_chat", ev.id);
@@ -3150,7 +2957,7 @@ async function openSkillEditor(name) {
     } catch (e) { status.textContent = "✕ " + e.message; }
   } }, "Save skill");
   const del = name ? el("button", { class: "btn danger-ghost", onclick: async () => {
-    if (!confirm(`Delete skill "${name}"?`)) return;
+    if (!(await sure("Delete this skill?", `The agent forgets how to do “${name}”.`, "Delete"))) return;
     try {
       await api("/skills/" + encodeURIComponent(name), { method: "DELETE" });
       closeModal(); toast("Skill deleted"); renderSkillList();
@@ -3448,8 +3255,9 @@ function userBubble(text, ordinal) {
     bubble.after(el("div", { class: "msg-actions" },
       el("button", { onclick: guard(() => startEditing(text, ordinal)) },
         ic("pen-line"), " Edit"),
-      el("button", { onclick: guard(() => {
-        if (!confirm("Take this message back? Everything after it is removed.")) return;
+      el("button", { onclick: guard(async () => {
+        if (!(await sure("Take this message back?", "Everything after it is removed from the chat. " +
+          "What the agent already did on the server stays done.", "Take back", { icon: "undo-2" }))) return;
         $$(".msg-actions").forEach((n) => n.remove());
         sendChat({ type: "rewind", ordinal });
       }) }, ic("undo-2"), " Rewind"),
@@ -3897,8 +3705,9 @@ async function openTermTargets() {
         attached ? ic("check") : null,
         el("span", { class: "sess-x", title: "end this session", onclick: async (e) => {
           e.stopPropagation();
-          if (!confirm(`End session “${s.title || s.context}”? Anything running in it stops.`)) return;
-          try { await api(`/terminal/sessions/${s.id}`, { method: "DELETE" }); } catch {}
+          if (!(await sure(`End “${s.title || s.context}”?`, "Anything still running in it stops.", "End session"))) return;
+          try { await api(`/terminal/sessions/${s.id}`, { method: "DELETE" }); }
+          catch (e) { failed("Not ended", e); return; }
           if (s.id === state.termSessionId) state.termSessionId = "";
           hap("light");
           openTermTargets();
@@ -4120,7 +3929,7 @@ function openTermMenu() {
     item("eraser", "Clear screen", termClear),
     item("x", "End this session", async () => {
       if (!state.termSessionId) return connectTerminal();
-      if (!confirm("End this terminal session? Anything running in it stops.")) return;
+      if (!(await sure("End this terminal session?", "Anything still running in it stops.", "End session"))) return;
       try { await api(`/terminal/sessions/${state.termSessionId}`, { method: "DELETE" }); } catch {}
       state.termSessionId = "";
       connectTerminal();
@@ -4163,580 +3972,21 @@ function loadHealth() {
 
 /* Named so the Server glance can deep-link straight to "Updates" or "Checks"
    instead of dropping you on Health and making you find the segment. */
-function selectHealthView(name) {
+function paintHealthView(name) {
   state.healthView = name;
   $$("#health-seg button").forEach((x) => x.classList.toggle("active", x.dataset.hview === name));
   $("#health-updates").classList.toggle("hidden", name !== "updates");
   $("#health-checks").classList.toggle("hidden", name !== "checks");
+}
+function selectHealthView(name) {
+  paintHealthView(name);
+  nav.at("health", viewSub("health"), { replace: true });
   loadHealth();
 }
+function openHealth(name) { paintHealthView(name); showView("health"); }
 
 $$("#health-seg button").forEach((b) =>
   b.addEventListener("click", () => selectHealthView(b.dataset.hview)));
-
-/* ----- updates ----- */
-
-async function loadUpdates(force = false) {
-  const summary = $("#updates-summary");
-  summary.textContent = "checking…";
-  try {
-    state.updates = await api("/updates" + (force ? "?force=true" : ""));
-    api("/snapshots").then((r) => { state.snapshots = r.snapshots; renderUpdates(); }).catch(() => {});
-    renderUpdates();
-  } catch (e) {
-    summary.textContent = "✕ " + e.message;
-  }
-}
-
-function renderUpdates() {
-  const r = state.updates;
-  if (!r) return;
-  const wrap = $("#updates-list");
-  const summary = $("#updates-summary");
-  wrap.innerHTML = "";
-
-  const docker = r.docker || [];
-  const avail = docker.filter((u) => u.update_available && !u.ignored);
-  const uptodate = docker.filter((u) => !u.update_available && !u.ignored && !u.error);
-  const problems = docker.filter((u) => u.error && !u.ignored);
-  const ignored = docker.filter((u) => u.ignored);
-
-  summary.textContent = avail.length
-    ? `${avail.length} update${avail.length > 1 ? "s" : ""} available`
-    : "everything up to date ✓";
-  updateHealthBadge();
-
-  // --- available updates: dedupe by repo (several tags of the same app) ---
-  if (avail.length) {
-    const byRepo = new Map();
-    for (const u of avail) {
-      if (!byRepo.has(u.repo)) byRepo.set(u.repo, []);
-      byRepo.get(u.repo).push(u);
-    }
-    const cards = el("div", { class: "cards", style: "margin-bottom:12px" });
-    for (const group of byRepo.values()) cards.append(updateCard(group));
-    if (avail.length > 1) {
-      wrap.append(el("div", { class: "card-actions", style: "margin:0 0 10px" },
-        el("button", {
-          class: "btn primary", onclick: () => startUpdateAllJob(avail.map((u) => u.image)),
-          class: "btn primary iconled",
-        }, ic("arrow-up-circle"), ` Update all (${avail.length})`),
-        askAiButton("I have these pending updates on my server: " +
-          avail.map((u) => `${u.label} (${u.image}, priority ${u.priority})`).join(", ") +
-          ". Which should I apply first and is anything risky?", "Which first?", "sparkles")));
-    }
-    wrap.append(cards);
-  } else {
-    wrap.append(el("div", { class: "card", style: "margin-bottom:12px" },
-      el("div", { class: "card-row" },
-        el("span", { class: "ok-ico" }, ic("check-circle-2")),
-        el("div", {},
-          el("div", { class: "card-title" }, "All images up to date"),
-          el("div", { class: "card-sub" }, "PocketADM checks the registries every 30 minutes")))));
-  }
-
-  // --- compact folds ---
-  if (uptodate.length) {
-    const rows = el("div", {});
-    for (const u of uptodate) rows.append(miniUpdateRow(u));
-    wrap.append(fold(`✓ Up to date (${uptodate.length})`, rows));
-  }
-  if (problems.length) {
-    const rows = el("div", {});
-    for (const u of problems) rows.append(miniUpdateRow(u));
-    wrap.append(fold(`◌ Can't check (${problems.length})`, rows, false,
-      el("span", { class: "muted", style: "font-weight:400;text-transform:none" }, "local builds etc.")));
-  }
-  if (ignored.length) {
-    const rows = el("div", {});
-    for (const u of ignored) rows.append(miniUpdateRow(u));
-    wrap.append(fold(`Ignored (${ignored.length})`, rows));
-  }
-
-  // --- apt ---
-  if (r.apt?.available && r.apt.packages.length) {
-    const rows = el("div", {});
-    for (const p of r.apt.packages.slice(0, 60)) {
-      rows.append(el("div", { class: "mini-row" },
-        el("span", { class: "mini-ico" }, ic("package")),
-        el("div", { style: "min-width:0;flex:1" },
-          el("div", { class: "name" }, p.package),
-          el("div", { class: "sub" }, `${p.current} → ${p.new}`)),
-        el("button", { class: "btn small iconled", onclick: () => explainUpdate(p.package, "apt") }, ic("sparkles"))));
-    }
-    rows.append(el("div", { class: "card-actions", style: "margin-top:8px" },
-      askAiButton(`My server has ${r.apt.packages.length} upgradable system packages ` +
-        `(apt). Please update them for me and tell me if a reboot is needed.`,
-        "Update with AI")));
-    wrap.append(fold(`System packages (${r.apt.packages.length})`, rows));
-  }
-
-  // --- restore points (snapshots taken before updates) ---
-  const snaps = state.snapshots || [];
-  if (snaps.length) {
-    const rows = el("div", {});
-    for (const s of snaps) rows.append(snapshotRow(s));
-    wrap.append(fold(`Restore points (${snaps.length})`, rows, false,
-      el("span", { class: "muted", style: "font-weight:400;text-transform:none" },
-        "roll back a bad update")));
-  }
-}
-
-function snapshotRow(s) {
-  const svc = state.updates?.docker?.find((u) => u.image === s.image);
-  return el("div", { class: "mini-row" },
-    iconTile(svc?.icon || "camera", svc?.category || "Snapshot", "sm", `${svc?.label || ""} ${s.image}`),
-    el("div", { style: "min-width:0;flex:1" },
-      el("div", { class: "name" }, svc?.label || s.image),
-      el("div", { class: "sub" }, `${s.image_id} · ${timeAgo(s.time)}` +
-        (s.containers.length ? ` · ${s.containers.join(", ")}` : ""))),
-    el("button", { class: "btn small primary iconled", onclick: () => rollbackSnapshot(s) }, ic("undo-2"), " Roll back"),
-    el("button", { class: "btn small", title: "delete restore point", onclick: async () => {
-      if (!confirm("Delete this restore point? The pinned image is removed.")) return;
-      await api(`/snapshots/${s.id}`, { method: "DELETE" }).catch((e) => alert(e.message));
-      loadUpdates();
-    } }, ic("x")));
-}
-
-async function rollbackSnapshot(s) {
-  if (!confirm(`Roll ${s.containers.join(", ") || s.image} back to the version from ` +
-    `${new Date(s.time * 1000).toLocaleString()}?`)) return;
-  const { job_id } = await api(`/snapshots/${s.id}/rollback`, { method: "POST" })
-    .catch((e) => { alert(e.message); return {}; });
-  if (!job_id) return;
-  jobModal(`Roll back ${s.image}`, job_id,
-    `Recreates ${s.containers.join(", ") || "the containers"} on the previous image.`);
-}
-
-function miniUpdateRow(u) {
-  return el("div", { class: "mini-row" },
-    iconTile(u.icon, u.category, "sm", `${u.label} ${u.image}`),
-    el("div", { style: "min-width:0;flex:1", onclick: () => openUpdateDetail(u),
-        role: "button" },
-      el("div", { class: "name" }, u.label + (u.version ? ` · v${u.version}` : "")),
-      el("div", { class: "sub" }, `${u.image}${u.error ? " · " + u.error : ""}`)),
-    u.age_days != null ? el("span", { class: "chip",
-      title: "the installed image was built this long ago" }, `built ${u.age_days}d ago`) : null,
-    el("button", {
-      class: "btn small", onclick: async () => {
-        await api("/updates/ignore", { method: "POST",
-          body: JSON.stringify({ image: u.image, ignored: !u.ignored }) });
-        loadUpdates();
-      },
-    }, u.ignored ? "unignore" : ic("bell-off")));
-}
-
-/* A host login to run host-side work in, if this server has one. Compose and
-   apt have to run on the host itself — our container shares the daemon, but
-   relative paths in a compose file would resolve under /host and rewrite the
-   stack's bind mounts. */
-function hostShellTarget() {
-  for (const g of (state.termTargets?.groups || [])) {
-    for (const t of (g.targets || [])) {
-      if (String(t.id || "").startsWith("host:")) {
-        return { ctx: t.id, label: t.label || "host shell", icon: t.icon || "user-cog" };
-      }
-    }
-  }
-  return null;                       // e.g. running natively, or no /host mount
-}
-
-/* The terminal command that does this update by hand.
-
-   The compose two-step is only offered when we have a *host* shell to run it
-   in. Our own container shares the Docker daemon, so `docker compose` there
-   would appear to work while resolving the stack's relative bind mounts under
-   /host — quietly recreating containers with wrong paths. Without a host
-   login we hand over the plain pull and say so. */
-function updateCommandFor(u, cont, host) {
-  if (host && cont && cont.compose_dir && cont.compose_service) {
-    return `cd ${shellQuote(cont.compose_dir)} && docker compose pull ${shellQuote(cont.compose_service)}` +
-           ` && docker compose up -d ${shellQuote(cont.compose_service)}`;
-  }
-  return `docker pull ${shellQuote(u.image)}`;
-}
-
-/* Three ways to do the same thing — the whole point of this app: a button, a
-   real terminal, or the agent. Updates used to offer only the button. */
-async function openUpdateWays(u) {
-  const names = u.used_by || [];
-  const cont = (state.containers || []).find((c) => names.includes(c.name));
-  // targets are normally only fetched when the terminal picker opens; without
-  // them we'd wrongly conclude "no host shell" and offer the weaker command
-  if (!state.termTargets) await refreshTermTargets();
-  const host = hostShellTarget();
-  const composed = !!(host && cont && cont.compose_dir && cont.compose_service);
-  const cmd = updateCommandFor(u, cont, host);
-  const body = el("div", {});
-
-  const pick = (icon, tint, title, sub, go) =>
-    el("button", { class: "pick-row", onclick: () => { closeModal(); go(); } },
-      el("span", { class: "tile-icon sm " + tint, "data-icon": icon }),
-      el("div", { style: "flex:1;min-width:0" },
-        el("div", { class: "card-title" }, title),
-        el("div", { class: "card-sub" }, sub)));
-
-  body.append(
-    pick("arrow-up-circle", "tint-1", "Update it for me",
-      "Pins a restore point, pulls, recreates and waits for health — roll back in one tap if it misbehaves.",
-      () => startUpdateJob(u)),
-    pick("terminal", "tint-2", "I'll do it in the terminal",
-      composed
-        ? `Opens ${host.label} with the compose pull + up ready. You press Enter.`
-        : "Opens a shell with the pull ready — recreating the container is then up to you.",
-      () => openTerminalWithCommand(cmd, composed ? host : null)),
-    pick("sparkles", "tint-3", "Let the agent do it",
-      "Hands it to Vibe with the image, the containers and the release notes as context.",
-      () => {
-        attachContext({
-          kind: "update", label: u.label || u.image,
-          text: `Update task on my server:\n` +
-            `- image: ${u.image}${u.version ? " (installed " + u.version + ")" : ""}\n` +
-            `- used by: ${names.join(", ") || "(unknown)"}\n` +
-            (composed ? `- compose: project "${cont.compose_project}", service "${cont.compose_service}", dir ${cont.compose_dir}\n` : "") +
-            `- priority: ${u.priority || "normal"}`,
-        });
-        openVibeWith(`Please update ${u.label || u.image} on my server. Check what changed first, ` +
-          `tell me if anything looks risky, then do it and verify it came back healthy.`);
-      }),
-    // Rare, and the opposite of the three above — it lives here rather than as a
-    // fifth button that wrapped every card onto a second row of actions.
-    pick("bell-off", "tint-0", "Stop telling me about it",
-      "Hides this update until a newer version appears. Undo it under Ignored updates.",
-      () => ignoreUpdate(u)),
-  );
-  openModal("Update " + (u.label || u.image), body);
-  hydrateIcons(body);
-}
-
-async function ignoreUpdate(u) {
-  await api("/updates/ignore", { method: "POST",
-    body: JSON.stringify({ image: u.image, ignored: true }) });
-  loadUpdates();
-}
-
-function updateCard(group) {
-  const u = group[0];
-  const multi = group.length > 1;
-  // Four actions is what fits one row on a phone. "ignore" was the fifth and the
-  // rarest, so it moved into the ⋯ sheet — see openUpdateWays(). A multi-version
-  // card has no ⋯ (each version updates from its own row below), so it keeps
-  // ignore inline, where two buttons leave room for it.
-  const actions = el("div", { class: "card-actions" });
-  if (!multi) {
-    actions.append(el("button", {
-      onclick: () => startUpdateJob(u),
-      class: "btn small primary iconled" }, ic("arrow-up-circle"), " Update"));
-    actions.append(el("button", {
-      title: "other ways to do this", onclick: () => openUpdateWays(u),
-      class: "btn small iconled" }, ic("more-horizontal")));
-  }
-  actions.append(el("button", {
-    class: "btn small iconled", onclick: () => openUpdateDetail(u) }, ic("info"), " Details"));
-  actions.append(el("button", {
-    class: "btn small ai iconled", onclick: () => explainUpdate(u.image, "docker") },
-    ic("sparkles"), " Explain"));
-  if (multi) {
-    actions.append(el("button", { class: "btn small iconled", style: "margin-left:auto",
-      onclick: () => ignoreUpdate(u) }, ic("bell-off"), " ignore"));
-  }
-
-  const card = el("div", { class: "card" },
-    el("div", { class: "card-row" },
-      iconTile(u.icon, u.category, "", `${u.label} ${u.image}`),
-      el("div", { style: "min-width:0;flex:1" },
-        el("div", { class: "card-title" }, `${u.label} `,
-          el("span", { class: "prio " + (u.priority || "low") }, u.priority || "low")),
-        el("div", { class: "card-sub" },
-          multi ? `${group.length} versions of this app are running` : `new version available · used by ${u.used_by.join(", ")}`),
-        el("div", { class: "card-sub", style: "opacity:.75" },
-          (multi ? u.repo : u.image) +
-          (u.version ? ` · installed v${u.version}` : "") +
-          (u.age_days != null ? ` · built ${u.age_days}d ago` : "")))));
-
-  if (multi) {
-    const rows = el("div", { style: "margin-top:8px" });
-    for (const g of group.sort((a, b) => a.tag.localeCompare(b.tag))) {
-      rows.append(el("div", { class: "mini-row" },
-        el("span", { class: "chip" }, g.tag),
-        el("div", { style: "min-width:0;flex:1" },
-          el("div", { class: "sub" }, `used by ${g.used_by.join(", ")}`)),
-        el("button", { class: "btn small primary iconled", onclick: () => startUpdateJob(g) }, ic("arrow-up-circle"))));
-    }
-    card.append(rows,
-      el("div", { class: "card-sub", style: "white-space:normal;margin-top:6px" },
-        "Two containers run different versions of the same app — each updates within its own version line."));
-  }
-  card.append(actions);
-  return card;
-}
-
-/* Everything about one image: what's installed (version, build date, digest)
-   and what upstream shipped since (latest GitHub releases with notes). */
-async function openUpdateDetail(u) {
-  const body = el("div", {}, el("div", { class: "thinking" }, "Fetching release info"));
-  openModal(u.label, body);
-  let d;
-  try { d = await api("/updates/detail?image=" + encodeURIComponent(u.image)); }
-  catch (e) { body.innerHTML = ""; body.append(el("div", { class: "error" }, e.message)); return; }
-  body.innerHTML = "";
-
-  const loc = d.local || {};
-  const kpis = el("div", { class: "metric-kpis" });
-  const kpi = (label, val) => val ? kpis.append(el("div", { class: "kpi" },
-    el("b", {}, val), label)) : null;
-  kpi("installed version", loc.version ? "v" + loc.version : (loc.tag ? "tag " + loc.tag : ""));
-  kpi("image built", loc.created ? new Date(loc.created + "Z").toLocaleDateString() : "");
-  kpi("status", u.update_available ? "update available" : "up to date");
-  body.append(el("div", { class: "card-sub", style: "margin-bottom:6px" }, d.image), kpis);
-
-  if (d.releases && d.releases.length) {
-    body.append(el("div", { class: "check-group-head" }, "What changed upstream"));
-    for (const r of d.releases) {
-      const row = el("div", { class: "rel-row" },
-        el("div", { class: "rel-head" },
-          el("b", {}, r.name || r.tag),
-          r.prerelease ? el("span", { class: "pill dim" }, "pre-release") : null,
-          el("span", { class: "spacer" }),
-          el("span", { class: "muted" }, r.date || "")));
-      if (r.notes) row.append(el("div", { class: "rel-notes" }, r.notes));
-      if (r.url) row.append(el("a", { class: "chip", href: r.url, target: "_blank",
-        rel: "noopener", style: "margin-top:4px;display:inline-block" }, "full notes"));
-      body.append(row);
-    }
-  } else {
-    body.append(el("p", { class: "muted", style: "margin:10px 0" },
-      "No public release notes found for this image — the AI explanation below can still research it."));
-  }
-
-  const actions = el("div", { class: "card-actions", style: "margin-top:12px" });
-  if (u.update_available) {
-    actions.append(el("button", { class: "btn small primary iconled",
-      onclick: () => { closeModal(); startUpdateJob(u); } }, ic("arrow-up-circle"), " Update now"));
-  }
-  actions.append(el("button", { class: "btn small ai iconled",
-    onclick: () => explainUpdate(u.image, "docker") }, ic("sparkles"), " Explain with AI"));
-  for (const [k, href] of Object.entries(d.links || {})) {
-    actions.append(el("a", { class: "chip", href, target: "_blank", rel: "noopener" }, k));
-  }
-  body.append(actions);
-}
-
-async function startUpdateJob(u) {
-  const { job_id } = await api("/updates/apply", {
-    method: "POST", body: JSON.stringify({ image: u.image, recreate: true }),
-  }).catch((e) => { alert(e.message); return {}; });
-  if (!job_id) return;
-  jobModal(`Update ${u.label}`, job_id,
-    `Pulls the new image and recreates: ${u.used_by.join(", ")}`);
-}
-
-async function startUpdateAllJob(images) {
-  const { job_id } = await api("/updates/apply-all", {
-    method: "POST", body: JSON.stringify({ images }),
-  }).catch((e) => { alert(e.message); return {}; });
-  if (!job_id) return;
-  jobModal(`Update all (${images.length})`, job_id,
-    "Updates run one after another — you can lock your phone, the job continues on the server.");
-}
-
-function jobModal(title, jobId, note, onDone) {
-  const finish = onDone || (() => { loadUpdates(true); refreshDashboard(); });
-  const logBox = el("div", { class: "joblog" }, "starting…\n");
-  const done = el("div", {});
-  openModal(title, el("div", {},
-    note ? el("p", { class: "muted", style: "margin-bottom:4px" }, note) : null,
-    logBox, done));
-  followJob(jobId, logBox).then(() => {
-    done.append(el("button", {
-      class: "btn primary wide", style: "margin-top:6px",
-      onclick: () => { closeModal(); finish(); },
-    }, "Done — refresh"));
-  }).catch(() => {
-    const tail = logBox.textContent.split("\n").slice(-14).join("\n");
-    done.append(
-      el("div", { class: "error", style: "margin:6px 0" }, "The job hit a problem."),
-      el("div", { class: "card-actions" },
-        askAiButton(`An update job in PocketADM failed on my server. Job: ${title}. ` +
-          `Here is the end of the log:\n\`\`\`\n${tail}\n\`\`\`\n` +
-          `Please investigate the cause and fix it.`, "Fix with AI", "wrench"),
-        el("button", { class: "btn small", onclick: () => { closeModal(); loadUpdates(true); } }, "Close")));
-  });
-}
-
-async function followJob(jobId, logBox) {
-  const res = await fetch(apiBase() + `/api/jobs/${jobId}/stream`, {
-    headers: { Authorization: "Bearer " + state.token },
-  });
-  if (!res.ok) throw new Error("stream failed");
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  const lines = [];
-  const foldable = (l) => l.startsWith("Layers ") || l.startsWith("⏳");
-  const render = () => {
-    logBox.textContent = lines.join("\n");
-    logBox.scrollTop = logBox.scrollHeight;
-  };
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx);
-      buf = buf.slice(idx + 1);
-      if (!line) continue;
-      if (foldable(line) && lines.length && foldable(lines[lines.length - 1]) &&
-          line[0] === lines[lines.length - 1][0]) {
-        lines[lines.length - 1] = line;
-      } else {
-        lines.push(line);
-      }
-    }
-    render();
-  }
-  render();
-  if (lines.some((l) => l.includes("[job error]"))) throw new Error("job failed");
-}
-
-$("#updates-refresh").addEventListener("click", () => loadUpdates(true));
-
-async function explainUpdate(subject, kind) {
-  openModal("AI explanation", el("div", { class: "thinking" }, "Researching " + subject));
-  try {
-    const r = await api("/updates/explain", {
-      method: "POST",
-      body: JSON.stringify({ subject, kind, lang: navigator.language }),
-    });
-    const wrap = el("div", {});
-    wrap.append(mdDiv(r.explanation));
-    wrap.append(el("div", { class: "card-actions", style: "margin-top:12px" },
-      askAiButton(`About the pending update for "${subject}" on my server — ` +
-        `the summary said:\n${r.explanation.slice(0, 900)}\n\n` +
-        `I have follow-up questions / want help applying it safely.`, "Continue in chat")));
-    setModalBody(wrap);
-  } catch (e) {
-    setModalBody(el("div", { class: "error" }, "✕ " + e.message +
-      (state.aiConfigured ? "" : " — configure an AI key under More first.")));
-  }
-}
-
-/* ----- checks / reports ----- */
-
-async function loadChecks() {
-  try {
-    renderReport(await api("/reports/latest"));
-  } catch {
-    $("#checks-list").innerHTML = "";
-    $("#checks-list").append(el("div", { class: "card muted" },
-      "No report yet — run your first server check."));
-    $("#report-time").textContent = "";
-  }
-  const cfg = state.me?.report_config;
-  if (cfg) {
-    $("#report-schedule-note").textContent = cfg.auto
-      ? `Checks run automatically every ${cfg.interval_min >= 60 ? (cfg.interval_min / 60) + " h" : cfg.interval_min + " min"} — configure under Server.`
-      : "Automatic checks are off — enable them under Server.";
-  }
-}
-
-function renderReport(r) {
-  state.report = r;                 // the Server glance summarises this score
-  $("#report-time").textContent = timeAgo(r.time) + ` · ${r.duration}s`;
-  const banner = $("#report-score");
-  banner.className = "score-banner " + r.score;
-  banner.classList.remove("hidden");
-  banner.innerHTML = "";
-  const icons = { ok: "check-circle-2", warn: "alert-triangle", crit: "siren" };
-  banner.append(
-    el("span", { class: "score-ico " + r.score }, ic(icons[r.score])),
-    el("div", { style: "flex:1" },
-      el("b", {}, r.score === "ok" ? "All good" : r.score === "warn" ? "Needs attention" : "Critical issues"),
-      el("div", { class: "score-counts" },
-        r.counts.crit ? el("span", { class: "pill crit" }, `${r.counts.crit} critical`) : null,
-        r.counts.warn ? el("span", { class: "pill warn" }, `${r.counts.warn} warnings`) : null,
-        el("span", { class: "pill ok" }, `${r.counts.ok} ok`))));
-
-  const list = $("#checks-list");
-  list.innerHTML = "";
-  const order = { crit: 0, warn: 1, info: 2, ok: 3 };
-
-  // group by check group, order groups by worst status inside
-  const groups = new Map();
-  for (const c of r.checks) {
-    if (!groups.has(c.group)) groups.set(c.group, []);
-    groups.get(c.group).push(c);
-  }
-  const sortedGroups = [...groups.entries()].sort((a, b) =>
-    Math.min(...a[1].map((c) => order[c.status])) - Math.min(...b[1].map((c) => order[c.status])));
-
-  for (const [group, checks] of sortedGroups) {
-    list.append(el("div", { class: "check-group-head" }, group));
-    for (const c of checks.sort((a, b) => order[a.status] - order[b.status])) {
-      const card = el("div", { class: "card check-card " + c.status },
-        el("div", { class: "card-row" },
-          el("span", { class: "check-ico st-" + c.status }, ic(c.icon)),
-          el("div", { style: "min-width:0;flex:1" },
-            el("div", { class: "card-title" }, c.title),
-            el("div", { class: "card-sub", style: "white-space:normal" }, c.summary)),
-          el("span", { class: "check-status" }, c.status)));
-      if (c.details) {
-        card.append(el("div", { class: "card-sub", style: "white-space:normal;margin-top:6px;opacity:.8" }, c.details));
-      }
-      if (c.recommendation) {
-        card.append(el("div", { class: "check-rec iconled" }, ic("lightbulb"), " " + c.recommendation));
-      }
-      if (c.status === "warn" || c.status === "crit") {
-        card.append(el("div", { class: "card-actions" },
-          askAiButton(`The health check "${c.title}" on my server reports (${c.status}): ` +
-            `${c.summary}. ${c.details ? "Details: " + c.details + ". " : ""}` +
-            `${c.recommendation ? "Suggested fix: " + c.recommendation : ""}\n` +
-            `Please investigate and fix this for me — explain what you do.`, "Fix with AI", "wrench")));
-      }
-      list.append(card);
-    }
-  }
-  updateHealthBadge(r);
-}
-
-$("#report-run").addEventListener("click", async function () {
-  this.disabled = true;
-  this.textContent = "running…";
-  try { renderReport(await api("/reports/run", { method: "POST" })); }
-  catch (e) { alert(e.message); }
-  this.disabled = false;
-  this.textContent = "Run now";
-});
-
-$("#report-analyze").addEventListener("click", async () => {
-  openModal("AI analysis", el("div", { class: "thinking" }, "Analyzing your server"));
-  try {
-    const r = await api("/reports/analyze", {
-      method: "POST", body: JSON.stringify({ lang: navigator.language }),
-    });
-    const wrap = el("div", {});
-    wrap.append(mdDiv(r.analysis));
-    wrap.append(el("div", { class: "card-actions", style: "margin-top:12px" },
-      askAiButton("The AI analysis of my latest server health report said:\n" +
-        r.analysis.slice(0, 1200) +
-        "\n\nLet's work through the important points together — start with the most critical one.",
-        "Work through it in chat")));
-    setModalBody(wrap);
-  } catch (e) {
-    setModalBody(el("div", { class: "error" }, "✕ " + e.message +
-      (state.aiConfigured ? "" : " — configure an AI key under More first.")));
-  }
-});
-
-function updateHealthBadge(report) {
-  const badge = $("#health-badge");
-  const updates = state.updates?.docker?.filter((u) => u.update_available && !u.ignored).length || 0;
-  const crit = report?.counts?.crit || 0;
-  const n = updates + crit;
-  badge.textContent = n;
-  badge.classList.toggle("hidden", n === 0);
-}
 
 /* ---------------------------------------------------------- apps */
 
@@ -4745,13 +3995,18 @@ const appsFilter = { q: "", cat: "all" };
 /* Apps has two halves: what is already on this server, and what you can add.
    They used to be two different tabs (Home's "Services" and the App Store),
    which split one question in half. */
+function openApps(name) { paintAppsView(name); showView("apps"); }
 function selectAppsView(name) {
+  paintAppsView(name);
+  nav.at("apps", viewSub("apps"), { replace: true });
+  if (name === "store") loadApps();
+  else refreshLive();
+}
+function paintAppsView(name) {
   state.appsView = name;
   $$("#apps-seg button").forEach((x) => x.classList.toggle("active", x.dataset.aview === name));
   $("#apps-installed").classList.toggle("hidden", name !== "installed");
   $("#apps-store").classList.toggle("hidden", name !== "store");
-  if (name === "store") loadApps();
-  else refreshLive();
 }
 
 $$("#apps-seg button").forEach((b) =>
@@ -4862,7 +4117,7 @@ function catalogBar(info, total) {
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       try { await api("/apps/catalog/refresh", { method: "POST" }); await loadApps(); }
-      catch (e) { alert(e.message); btn.disabled = false; }
+      catch (e) { failed("Catalog not refreshed", e); btn.disabled = false; }
     });
     bar.append(el("span", { class: "spacer" }));
     if (info.error) bar.append(el("span", { class: "chip warn", title: info.error }, "offline"));
@@ -4924,8 +4179,8 @@ function appCard(app, inst) {
       onclick: (e) => e.stopPropagation() }, "website"));
   }
   for (const cl of app.clients || []) {
-    actions.append(el("a", { class: "chip", href: cl.url, target: "_blank",
-      onclick: (e) => e.stopPropagation(), class: "chip iconled" }, ic("smartphone"), " " + cl.name));
+    actions.append(el("a", { class: "chip iconled", href: cl.url, target: "_blank",
+      onclick: (e) => e.stopPropagation() }, ic("smartphone"), " " + cl.name));
   }
   details.append(actions);
   card.append(head, details);
@@ -5000,9 +4255,9 @@ function installDialog(app) {
 }
 
 async function uninstallApp(app) {
-  if (!confirm(`Uninstall ${app.name}? (data volumes are kept)`)) return;
+  if (!(await sure(`Remove ${app.name}?`, "Its data is kept, in case you install it again.", "Remove"))) return;
   try { await api(`/apps/${app.id}/uninstall`, { method: "POST" }); loadApps(); }
-  catch (e) { alert(e.message); }
+  catch (e) { failed("", e); }
 }
 
 /* ---------------------------------------------------------- backup */
@@ -5029,8 +4284,8 @@ $("#backup-restore-file")?.addEventListener("change", async function () {
   const file = this.files[0];
   this.value = "";
   if (!file) return;
-  if (!confirm(`Restore "${file.name}"? Current settings, chats and agent memory ` +
-    `are overwritten with the backup's contents.`)) return;
+  if (!(await sure(`Restore “${file.name}”?`, "Settings, chats and agent memory are replaced by what is in the backup.",
+    "Restore", { icon: "archive-restore" }))) return;
   $("#backup-status").textContent = "restoring…";
   try {
     const res = await fetch(apiBase() + "/api/backup/restore", {
@@ -5093,7 +4348,7 @@ function installCli(c, verb) {
     .then(({ job_id }) => jobModal(`${verb} ${c.name}`, job_id,
       "Installed onto PocketADM's data volume — it survives updates.",
       () => openCliModal()))
-    .catch((e) => alert(e.message));
+    .catch((e) => failed(`${c.name} was not installed`, e));
 }
 
 /* Launch a coding agent where the user actually wants it: pick who runs it
@@ -5200,6 +4455,7 @@ function selectSettingsGroup(id) {
     c.classList.toggle("active", c.dataset.group === id));
   const view = $("#view-settings");
   if (view) view.scrollTop = 0;
+  if (state.view === "settings") nav.at("settings", id, { replace: true });
 }
 
 function buildSettingsNav() {
@@ -5435,13 +4691,13 @@ function localAiEndpointFold(st) {
       try {
         await api("/localai/base", { method: "POST", body: JSON.stringify({ base: input.value.trim() }) });
         toast("Saved"); refreshLocalAndModels();
-      } catch (e) { alert(e.message); }
+      } catch (e) { failed("", e); }
     } }, "Save endpoint")));
 }
 
 async function installLocalAI() {
   const { job_id } = await api("/localai/install", { method: "POST" })
-    .catch((e) => { alert(e.message); return {}; });
+    .catch((e) => { failed("", e); return {}; });
   if (!job_id) return;
   jobModal("Install local AI", job_id,
     "Sets up Ollama on your server. The first image pull is ~1 GB — you can lock your phone, it keeps going.",
@@ -5455,14 +4711,14 @@ async function connectLocalAI(btn) {
     toast("Connected to Ollama");
     refreshLocalAndModels();
   } catch (e) {
-    alert(e.message);
+    failed("Not connected", e);
     if (btn) { btn.replaceChildren(ic("link"), " Connect to my Ollama"); btn.disabled = false; }
   }
 }
 
 async function pullLocalModel(name) {
   const { job_id } = await api("/localai/pull", { method: "POST", body: JSON.stringify({ model: name }) })
-    .catch((e) => { alert(e.message); return {}; });
+    .catch((e) => { failed("", e); return {}; });
   if (!job_id) return;
   jobModal(`Download ${name}`, job_id,
     "Downloads the model onto your server. Bigger models take a while — the job runs server-side.",
@@ -5470,9 +4726,9 @@ async function pullLocalModel(name) {
 }
 
 async function deleteLocalModel(name) {
-  if (!confirm(`Delete the local model “${name}”? You can download it again later.`)) return;
+  if (!(await sure(`Delete “${name}”?`, "You can download the model again later.", "Delete"))) return;
   try { await api("/localai/delete", { method: "POST", body: JSON.stringify({ model: name }) }); }
-  catch (e) { alert(e.message); return; }
+  catch (e) { failed("Not deleted", e); return; }
   toast("Model removed");
   refreshLocalAndModels();
 }
@@ -5555,7 +4811,7 @@ $("#agent-memory-save").addEventListener("click", async function () {
     this.textContent = "✓ saved";
     setTimeout(() => (this.textContent = "Save memory"), 1200);
     loadNotes();   // the raw edit reshapes the note list
-  } catch (e) { alert(e.message); }
+  } catch (e) { failed("", e); }
 });
 
 /* ---- agent notes: the memory as a list of facts (0.26) ---- */
@@ -5754,7 +5010,7 @@ async function loadToolToggles() {
         await api(`/agent/tools/${t.name}`, { method: "POST",
           body: JSON.stringify({ enabled: sw.checked }) });
         row.classList.toggle("off", !sw.checked);
-      } catch (e) { sw.checked = !sw.checked; alert(e.message); }
+      } catch (e) { sw.checked = !sw.checked; failed("Not changed", e); }
       sw.disabled = false;
     });
     const row = el("div", { class: "tool-toggle" + (t.enabled ? "" : " off") },
@@ -5859,7 +5115,7 @@ function accountRow(a) {
 }
 
 async function signOutAccount(a) {
-  if (!confirm(`Sign out of ${a.name}? The subscription connection is removed from this server.`)) return;
+  if (!(await sure(`Sign out of ${a.name}?`, "The connection to your subscription is removed from this server.", "Sign out"))) return;
   try {
     const data = await api(`/ai/accounts/${a.engine}/signout`, { method: "POST" });
     renderAIAccounts($("#ai-accounts"), data);
@@ -5978,7 +5234,7 @@ $("#workspaces-save").addEventListener("click", async function () {
     vibeControlsReady = false;
     this.textContent = "✓ saved";
     setTimeout(() => (this.textContent = "Save allowed folders"), 1200);
-  } catch (e) { alert(e.message); }
+  } catch (e) { failed("", e); }
 });
 
 $("#report-config-save").addEventListener("click", async function () {
@@ -5996,10 +5252,12 @@ $("#report-config-save").addEventListener("click", async function () {
     };
     this.textContent = "✓ saved";
     setTimeout(() => (this.textContent = "Save"), 1200);
-  } catch (e) { alert(e.message); }
+  } catch (e) { failed("", e); }
 });
 
-$("#logout").addEventListener("click", logout);
+$("#logout").addEventListener("click", async () => {
+  if (await sure("Sign out on this device?", "You need the password or a pairing code to come back.", "Sign out", { icon: "log-out" })) logout();
+});
 
 /* ------------------------------------------------- people & access */
 
@@ -6123,12 +5381,12 @@ function manageUserModal(u) {
 }
 
 async function userAction(u, kind, value, confirmMsg, done) {
-  if (!confirm(confirmMsg)) return;
+  if (!(await sure("Change this account?", confirmMsg, "Change", { icon: "user-cog" }))) return;
   try {
     await api(`/server/users/${encodeURIComponent(u.name)}/${kind}`,
       { method: "POST", body: JSON.stringify({ value }) });
     done();
-  } catch (e) { alert(e.message); }
+  } catch (e) { failed("", e); }
 }
 
 function createUserModal() {
@@ -6287,6 +5545,7 @@ function renderSecurity() {
   btn.classList.toggle("primary", !on);
   btn.classList.toggle("danger", on);
   renderSSOState();
+  loadDevices();
 }
 
 async function renderSSOState() {
@@ -6365,7 +5624,7 @@ function openSSOSettings() {
   if (s.configured) {
     body.append(el("button", { class: "btn danger wide", style: "margin-top:8px",
       onclick: async function () {
-        if (!confirm("Turn off single sign-on? Password sign-in keeps working.")) return;
+        if (!(await sure("Turn off single sign-on?", "Signing in with the password keeps working.", "Turn off"))) return;
         this.disabled = true;
         try {
           await api("/settings/sso", { method: "DELETE" });
@@ -6447,17 +5706,6 @@ function disable2FA() {
     } }, "Disable 2FA"),
     status));
 }
-
-$("#revoke-sessions").addEventListener("click", async function () {
-  if (!confirm("Sign out every other device? You'll stay signed in here.")) return;
-  this.disabled = true;
-  try {
-    const r = await api("/settings/sessions/revoke", { method: "POST" });
-    if (r.token) setActiveToken(r.token);
-    $("#sec-status").textContent = "✓ All other sessions signed out.";
-  } catch (e) { $("#sec-status").textContent = "✕ " + e.message; }
-  this.disabled = false;
-});
 
 $("#audit-open").addEventListener("click", openAuditLog);
 
@@ -6701,7 +5949,7 @@ function popWatch(fromDrag) {
   v.style.transform = "";
   v.classList.add("pop-out");
   if (!fromDrag) hap("light");
-  const done = () => { v.classList.remove("pop-out"); showView("home"); };
+  const done = () => { v.classList.remove("pop-out"); backToHome(); };
   v.addEventListener("animationend", done, { once: true });
   setTimeout(() => { if (v.classList.contains("pop-out")) done(); }, 400);
 }
@@ -6979,7 +6227,7 @@ async function runWatchAction(a, m) {
     } catch (e) { toast(e.message); }
   } else if (a.kind === "open") {
     const t = a.target;
-    if (t === "updates" || t === "checks") { popWatch(); setTimeout(() => { showView("health"); selectHealthView(t === "checks" ? "checks" : "updates"); }, 320); }
+    if (t === "updates" || t === "checks") { popWatch(); setTimeout(() => openHealth(t === "checks" ? "checks" : "updates"), 320); }
     else if (t === "containers") { popWatch(); setTimeout(() => showView("apps"), 320); }
     else popWatch();
   }
@@ -7270,7 +6518,7 @@ function popSheet(name, fromDrag) {
   v.style.transform = "";
   v.classList.add("pop-out");
   if (!fromDrag) hap("light");
-  const done = () => { v.classList.remove("pop-out"); showView("home"); };
+  const done = () => { v.classList.remove("pop-out"); backToHome(); };
   v.addEventListener("animationend", done, { once: true });
   setTimeout(() => { if (v.classList.contains("pop-out")) done(); }, 400);
 }
@@ -7469,274 +6717,6 @@ async function runUnitAction(unit, action) {
   } catch (e) { toast("✕ " + e.message); }
 }
 
-/* ---------------- Files: a full manager (0.25/0.26) ----------------
-   Browse the server's filesystem inside the agent's allowed roots, and
-   actually manage it: open & edit text, upload, make files and folders,
-   rename, change permissions, download, delete. The modal `openExplorer`
-   stays the lightweight "attach to chat" picker; this is the workbench. */
-
-const filesState = { path: "", data: null };
-
-function openFiles() {
-  pushSheet("files", "Files", () => loadFiles(filesState.path));
-  loadFiles(filesState.path || "");
-}
-
-async function loadFiles(path) {
-  const box = $("#files-body");
-  box.innerHTML = "<div class='muted'>Loading…</div>";
-  let r;
-  try { r = await api("/fs?files=1" + (path ? `&path=${encodeURIComponent(path)}` : "")); }
-  catch (e) { box.innerHTML = ""; box.append(el("div", { class: "error" }, "✕ " + e.message)); return; }
-  filesState.path = r.path || "";
-  filesState.data = r;
-  renderFiles(box, r);
-}
-
-function renderFiles(box, r) {
-  box.innerHTML = "";
-  box.append(filesCrumbs(r));
-
-  if (r.path) {
-    const bar = el("div", { class: "files-toolbar" });
-    bar.append(
-      fbtn("file-plus", "New file", () => newFilePrompt(r.path)),
-      fbtn("folder-plus", "New folder", () => newFolderPrompt(r.path)),
-      fbtn("upload", "Upload", () => uploadToFolder(r.path)),
-      fbtn("terminal", "Terminal", () => { popSheet("files"); setTimeout(() =>
-        openTerminalWithCommand("cd " + shellQuote(r.path)), 320); }),
-    );
-    box.append(bar);
-  }
-
-  const list = el("div", { class: "files-list" });
-  if (r.parent) {
-    list.append(el("button", { class: "file-row", onclick: () => loadFiles(r.parent) },
-      el("span", { class: "file-ico" }, ic("corner-left-up")), el("span", { class: "file-name" }, "..")));
-  }
-  for (const d of r.dirs) {
-    const name = r.path ? d.name : (d.path.replace(/^\/host/, "") || "/");
-    list.append(el("button", { class: "file-row", onclick: () => loadFiles(d.path) },
-      el("span", { class: "file-ico dir" }, ic("folder")),
-      el("span", { class: "file-name" }, name),
-      r.path ? el("button", { class: "file-kebab", onclick: (e) => { e.stopPropagation(); fileMenu(d, true); } }, ic("more-horizontal")) : null,
-      el("span", { class: "file-chev" }, ic("chevron-right"))));
-  }
-  for (const f of (r.file_entries || [])) {
-    list.append(el("button", { class: "file-row", onclick: () => openFileWorkbench(f) },
-      el("span", { class: "file-ico" }, ic(f.text ? "file-text" : "file")),
-      el("span", { class: "file-name" }, f.name),
-      el("span", { class: "file-size" }, fmtFsSize(f.size)),
-      el("button", { class: "file-kebab", onclick: (e) => { e.stopPropagation(); fileMenu(f, false); } }, ic("more-horizontal"))));
-  }
-  if (r.path && !r.dirs.length && !(r.file_entries || []).length) {
-    list.append(el("div", { class: "file-row muted" }, "empty folder"));
-  }
-  box.append(list);
-  if (r.path) {
-    box.append(el("div", { class: "muted", style: "margin:10px 2px;font-size:12px" },
-      `${r.dirs.length} folders · ${r.files} files` + (r.free != null ? ` · ${fmtBytes(r.free)} free` : "") +
-      (r.truncated ? " · list truncated" : "")));
-  }
-  hydrateIcons(box);
-}
-
-function fbtn(icon, label, onclick) {
-  return el("button", { class: "btn small iconled", onclick }, ic(icon), " " + label);
-}
-
-function filesCrumbs(r) {
-  const crumbs = el("div", { class: "ws-crumbs files-crumbs" });
-  crumbs.append(el("button", { class: "iconled", onclick: () => loadFiles("") }, ic("hard-drive"), " roots"));
-  const root = (r.roots || []).find((x) => r.path === x || r.path.startsWith(x + "/"));
-  if (root) {
-    crumbs.append(el("span", { class: "muted" }, "›"),
-      el("button", { onclick: () => loadFiles(root) }, root.replace(/^\/host/, "") || "/"));
-    const rel = r.path.slice(root.length).split("/").filter(Boolean);
-    let acc = root;
-    for (const seg of rel) {
-      acc += "/" + seg;
-      const target = acc;
-      crumbs.append(el("span", { class: "muted" }, "›"),
-        el("button", { onclick: () => loadFiles(target) }, seg));
-    }
-  }
-  return crumbs;
-}
-
-function fileMenu(entry, isDir) {
-  const name = entry.name;
-  const actions = [];
-  if (!isDir) {
-    actions.push({ label: "Download", icon: "download", onclick: () => downloadFile(entry.path) });
-    actions.push({ label: "Attach to chat", icon: "sparkles", onclick: () => {
-      attachFileContext(entry.path, entry.path.replace(/^\/host/, "")); popSheet("files"); showView("vibe"); } });
-  } else {
-    actions.push({ label: "Download as .zip", icon: "download", onclick: () => downloadArchive(entry.path) });
-  }
-  actions.push({ label: "Rename", icon: "pen-line", onclick: () => renamePrompt(entry, name) });
-  actions.push({ label: "Permissions", icon: "lock", onclick: () => chmodPrompt(entry, isDir) });
-  if (!isDir && /\.(zip|tar|tgz|tar\.gz|gz)$/i.test(name)) {
-    actions.push({ label: "Extract here", icon: "package-open", onclick: () => extractArchive(entry.path) });
-  }
-  actions.push({ sep: true });
-  actions.push({ label: "Delete", icon: "trash-2", danger: true, onclick: () => deletePath(entry) });
-  actionSheet(name, actions);
-}
-
-async function newFilePrompt(dir) {
-  const name = prompt("New file name:");
-  if (!name) return;
-  try {
-    await api("/fs/write", { method: "POST", body: JSON.stringify({
-      path: dir.replace(/\/$/, "") + "/" + name, content: "", create: true }) });
-    loadFiles(dir);
-  } catch (e) { toast("✕ " + e.message); }
-}
-async function newFolderPrompt(dir) {
-  const name = prompt("New folder name:");
-  if (!name) return;
-  try {
-    await api("/fs/mkdir", { method: "POST", body: JSON.stringify({ path: dir, name }) });
-    loadFiles(dir);
-  } catch (e) { toast("✕ " + e.message); }
-}
-async function renamePrompt(entry, old) {
-  const name = prompt("Rename to:", old);
-  if (!name || name === old) return;
-  try {
-    await api("/fs/rename", { method: "POST", body: JSON.stringify({ path: entry.path, name }) });
-    loadFiles(filesState.path);
-  } catch (e) { toast("✕ " + e.message); }
-}
-async function deletePath(entry) {
-  if (!confirm(`Delete “${entry.name}”? This cannot be undone.`)) return;
-  try {
-    await api("/fs/delete", { method: "POST", body: JSON.stringify({ paths: [entry.path] }) });
-    toast("Deleted");
-    loadFiles(filesState.path);
-  } catch (e) { toast("✕ " + e.message); }
-}
-function chmodPrompt(entry, isDir) {
-  const mode = prompt(`Permissions for “${entry.name}” (octal, e.g. 644 or 755):`,
-    isDir ? "755" : "644");
-  if (!mode) return;
-  const rec = isDir && confirm("Apply to everything inside this folder too?");
-  api("/fs/chmod", { method: "POST", body: JSON.stringify({ path: entry.path, mode, recursive: rec }) })
-    .then(() => { toast("Permissions changed"); loadFiles(filesState.path); })
-    .catch((e) => toast("✕ " + e.message));
-}
-async function extractArchive(path) {
-  toast("Extracting…");
-  try {
-    await api("/fs/extract", { method: "POST", body: JSON.stringify({ path }) });
-    toast("Extracted"); loadFiles(filesState.path);
-  } catch (e) { toast("✕ " + e.message); }
-}
-function downloadFile(path) {
-  downloadWithToken("/api/fs/raw?path=" + encodeURIComponent(path));
-}
-function downloadArchive(path) {
-  downloadWithToken("/api/fs/archive?path=" + encodeURIComponent(path));
-}
-async function downloadWithToken(urlPath) {
-  // the endpoints need the Authorization header, so fetch as a blob then save
-  toast("Preparing download…");
-  try {
-    const res = await fetch(apiBase() + urlPath, { headers: { Authorization: "Bearer " + state.token } });
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    const blob = await res.blob();
-    const cd = res.headers.get("Content-Disposition") || "";
-    const nameM = cd.match(/filename="?([^"]+)"?/);
-    const a = el("a", { href: URL.createObjectURL(blob), download: nameM ? nameM[1] : "download" });
-    document.body.append(a); a.click();
-    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-  } catch (e) { toast("✕ " + e.message); }
-}
-
-function uploadToFolder(dir) {
-  if (state.me?.demo) { toast("The demo is read-only"); return; }
-  const input = el("input", { type: "file", multiple: "true", style: "display:none" });
-  input.addEventListener("change", async () => {
-    for (const f of [...input.files]) {
-      toast("Uploading " + f.name + "…");
-      try {
-        const res = await fetch(apiBase() + "/api/fs/upload?path=" + encodeURIComponent(dir) +
-          "&name=" + encodeURIComponent(f.name), {
-          method: "POST",
-          headers: { Authorization: "Bearer " + state.token, "Content-Type": f.type || "application/octet-stream" },
-          body: f });
-        if (!res.ok) { let m = res.statusText; try { m = (await res.json()).detail || m; } catch {} throw new Error(m); }
-      } catch (e) { toast("✕ " + f.name + ": " + e.message); }
-    }
-    input.remove();
-    loadFiles(dir);
-  });
-  document.body.append(input);
-  input.click();
-}
-
-/* Open one file: view, and for text, edit & save (with a conflict guard and
-   one-step undo through the kept previous version). */
-async function openFileWorkbench(f) {
-  openModal(f.name, el("div", { class: "thinking" }, "loading"));
-  $("#modal").classList.add("modal-tall");
-  $("#modal-close").addEventListener("click", () => $("#modal").classList.remove("modal-tall"), { once: true });
-  let r;
-  try { r = await api("/fs/read?path=" + encodeURIComponent(f.path)); }
-  catch (e) { setModalBody(el("div", { class: "error" }, e.message)); return; }
-
-  const body = el("div", { class: "fileedit" });
-  const shown = f.path.replace(/^\/host/, "");
-  body.append(el("div", { class: "muted mono", style: "font-size:12px;margin-bottom:8px;word-break:break-all" }, shown));
-
-  if (r.binary) {
-    body.append(el("div", { class: "muted", style: "margin:12px 0" },
-      `Binary file · ${fmtFsSize(r.size)} — not editable here.`),
-      el("div", { class: "card-actions" },
-        el("button", { class: "btn small primary iconled", onclick: () => downloadFile(f.path) }, ic("download"), " Download")));
-    setModalBody(body); hydrateIcons(body); return;
-  }
-
-  const ta = el("textarea", { class: "fileedit-area", spellcheck: "false" }, r.content);
-  let lastModified = r.modified;
-  const status = el("span", { class: "muted", style: "font-size:12px" });
-  const save = el("button", { class: "btn small primary iconled", onclick: async () => {
-    status.textContent = "saving…";
-    try {
-      const w = await api("/fs/write", { method: "POST", body: JSON.stringify({
-        path: f.path, content: ta.value, expected_modified: lastModified }) });
-      lastModified = w.modified;
-      status.textContent = "✓ saved";
-      // offer an undo to the kept previous version
-      if (w.version) {
-        status.textContent = "";
-        status.append(el("span", {}, "✓ saved · "),
-          el("button", { class: "linkish", onclick: async () => {
-            try { await api("/fs/restore", { method: "POST", body: JSON.stringify({ version: w.version }) });
-              toast("Reverted"); openFileWorkbench(f); } catch (e) { toast(e.message); }
-          } }, "undo"));
-      }
-      setTimeout(() => { if (status.textContent === "✓ saved") status.textContent = ""; }, 4000);
-    } catch (e) {
-      status.textContent = "✕ " + (e.message.includes("changed") || e.message.includes("modified")
-        ? "file changed on disk — reopen to get the latest" : e.message);
-    }
-  } }, ic("save"), " Save");
-
-  const actions = el("div", { class: "card-actions", style: "margin-top:10px" },
-    save,
-    el("button", { class: "btn small iconled", onclick: () => downloadFile(f.path) }, ic("download"), " Download"),
-    el("button", { class: "btn small iconled", onclick: () => {
-      attachFileContext(f.path, shown); closeModal(); $("#modal").classList.remove("modal-tall"); showView("vibe"); } },
-      ic("sparkles"), " Attach"),
-    status);
-  body.append(ta, actions);
-  if (r.truncated) body.append(el("div", { class: "muted", style: "margin-top:6px" }, "… truncated (file larger than the preview cap)"));
-  setModalBody(body);
-  hydrateIcons(body);
-}
-
 /* --------------------------------------------------- background agents */
 
 let loopsCache = [];
@@ -7840,14 +6820,14 @@ async function loadLoops() {
       notifySel.addEventListener("change", () => { lp.notify_min = notifySel.value; save(); });
       settings.append(el("label", { class: "loop-field" }, "When to push", notifySel));
       settings.append(el("div", { class: "card-actions", style: "margin-top:6px" },
-        el("button", { class: "btn small primary", onclick: async function () {
+        el("button", { class: "btn small primary iconled", onclick: async function () {
           this.disabled = true; this.textContent = "running…";
           try { await api(`/agents/loops/${lp.id}/run`, { method: "POST" }); } catch {}
           $("#loops-status").textContent = "Running now — the result lands under the bell in a minute.";
           setTimeout(() => { this.disabled = false; this.replaceChildren(ic("play"), " Run now"); }, 2500);
-        }, class: "btn small primary iconled" }, ic("play"), " Run now"),
-        el("button", { class: "btn small danger", onclick: () => {
-          if (!confirm(`Remove the "${lp.name}" watchman?`)) return;
+        } }, ic("play"), " Run now"),
+        el("button", { class: "btn small danger", onclick: async () => {
+          if (!(await sure(`Remove “${lp.name}”?`, "It stops checking. What it already reported stays.", "Remove"))) return;
           loopsCache = loopsCache.filter((x) => x.id !== lp.id); save();
         } }, "Remove")));
       card.append(settings);
@@ -7897,7 +6877,7 @@ async function loadIntegrations() {
         await api(`/integrations/${encodeURIComponent(it.name)}/enabled`, { method: "POST",
           body: JSON.stringify({ enabled: sw.checked }) });
         card.classList.toggle("off", !sw.checked);
-      } catch (e) { sw.checked = !sw.checked; alert(e.message); }
+      } catch (e) { sw.checked = !sw.checked; failed("Not changed", e); }
       sw.disabled = false;
     });
     const secretHint = it.has_secret
@@ -7925,8 +6905,9 @@ async function loadIntegrations() {
         } catch (e) { status.textContent = "✕ " + e.message; status.style.color = "var(--danger)"; }
       } }, "Test connection"),
       el("button", { class: "btn small danger", onclick: async () => {
-        if (!confirm(`Remove integration "${it.name}"? The stored token is deleted.`)) return;
-        await api(`/integrations/${encodeURIComponent(it.name)}`, { method: "DELETE" });
+        if (!(await sure(`Remove “${it.name}”?`, "The stored token is deleted from this server.", "Remove"))) return;
+        try { await api(`/integrations/${encodeURIComponent(it.name)}`, { method: "DELETE" }); }
+        catch (e) { failed("Not removed", e); return; }
         loadIntegrations();
       } }, "Remove")));
     list.append(card);
@@ -7977,6 +6958,7 @@ async function loadIntegrations() {
 /* ---------------------------------------------------------- onboarding */
 
 function openOnboarding() {
+  if (modalOpen()) return;         // somebody was faster and is busy with something
   let step = 0;
   const nameInput = el("input", { type: "text", value: state.me?.server_name || "",
     placeholder: "e.g. Homebase" });
@@ -7997,7 +6979,7 @@ function openOnboarding() {
       el("h4", { class: "iconled" }, ic("sparkles"), " Enable the AI copilot"),
       el("p", { class: "muted", style: "margin-bottom:12px" },
         "With an AI key, PocketADM can explain updates, analyze problems and fix things " +
-        "for you in chat. The key is stored only on your server. You can add it later under More."),
+        "for you in chat. The key is stored only on your server. You can add it later in Settings → AI."),
       el("label", {}, "Provider", provSel),
       el("label", {}, "API key", keyInput)),
     () => el("div", {},
@@ -8035,7 +7017,7 @@ function openOnboarding() {
       }
       await api("/settings/onboarded", { method: "POST" });
       state.me.onboarded = true;
-    } catch {}
+    } catch (e) { return failed("Not saved", e); }
     closeModal();
     // first thing after setup: if this is a root gateway hanging open on the
     // public internet, make the admin decide about 2FA before they move on.
@@ -8056,7 +7038,11 @@ function openOnboarding() {
     }
   }
   render();
-  openModal("Setup", body);
+  // closing it is an answer too: everything here is also in Settings
+  openModal("Setup", body, { guard: async () => {
+    api("/settings/onboarded", { method: "POST" }).then(() => { state.me.onboarded = true; }).catch(() => {});
+    return true;
+  } });
 }
 
 /* ------------------------------------------------- server switcher UI */
@@ -8102,8 +7088,8 @@ function switchServer(id) {
   location.reload();
 }
 
-function removeServer(id, after) {
-  if (!confirm("Remove this server from the list on this device?")) return;
+async function removeServer(id, after) {
+  if (!(await sure("Remove this server from the list?", "Only on this device. The server itself is not touched.", "Remove"))) return;
   servers.all = servers.all.filter((x) => x.id !== id);
   if (servers.activeId === id) {
     servers.activeId = (servers.all[0] || {}).id || "";
@@ -8370,7 +7356,7 @@ function wireCopyableCommands(root = document) {
         // long-press → Copy still gets the user there.
         const r = document.createRange();
         r.selectNodeContents(pre);
-        const sel = getSelection();
+        const sel = window.getSelection();
         sel.removeAllRanges(); sel.addRange(r);
         toast("Long-press the highlighted command to copy");
       }
@@ -8798,7 +7784,7 @@ async function handleDeepLink() {
   const sso = p.get("sso");
   const ssoError = p.get("sso_error");
   if (!code && !chat && !sso && !ssoError) return;
-  history.replaceState(null, "", location.pathname);   // don't re-trigger on refresh
+  history.replaceState(null, "", location.pathname + location.hash);   // don't re-trigger on refresh
   if (chat) sessionStorage.setItem("helmsman_open_chat", chat);
   if (code && !state.token) {
     try {
@@ -8874,7 +7860,9 @@ async function boot() {
       } catch {}
     }
     await populateModels();   // picker ready before the first session snapshot
-    showView(openChat ? "vibe" : "home");
+    const wanted = nav.parse(location.hash);
+    if (openChat || !wanted.view) showView(openChat ? "vibe" : "home");
+    else nav.show(wanted.view, wanted.sub);
     chatConnect();
     // preload updates so the health badge is meaningful
     api("/updates").then((r) => { state.updates = r; updateHealthBadge(); }).catch(() => {});

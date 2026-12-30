@@ -236,9 +236,8 @@ def docker_event(e: dict) -> dict | None:
     if typ == "container" and (attrs.get("pocketadm.helper") or name.startswith(
             ("pocketadm-exec-", "pocketadm-write-", "pocketadm-host-", "pocketadm-term-"))):
         return None                 # the assistant's command runners, a terminal tab
-    if typ == "volume" and action == "destroy" and attrs.get("driver") == "local" \
-            and len((e.get("Actor") or {}).get("ID", "")) == 64:
-        return None                 # the anonymous volume of a removed helper
+    if typ == "volume" and re.fullmatch(r"[0-9a-f]{64}", (e.get("Actor") or {}).get("ID", "")):
+        return None                 # an anonymous volume: comes and goes with its container
     if typ == "container":
         if action == "health_status":
             status = (e.get("Action") or "").split(":")[-1].strip()

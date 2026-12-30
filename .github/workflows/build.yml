@@ -30,6 +30,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt
 
+      # unused names, undefined names, broken syntax (ruff.toml, eslint.config.mjs)
+      - name: Lint
+        run: |
+          pip install ruff==0.17.8
+          ruff check
+          npx --yes eslint@9 web/*.js
+
       - name: Run tests
         run: pytest
 

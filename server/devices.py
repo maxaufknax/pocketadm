@@ -120,6 +120,15 @@ def valid(token: dict) -> bool:
         return fresh and not token.get("sid")
 
 
+def known(sid: str) -> bool:
+    """Whether a device is still signed in."""
+    if config.DEMO:
+        return True
+    with _lock:
+        d = _load()["devices"].get(sid)
+        return bool(d) and not _over(d, time.time())
+
+
 def seen(token: dict, agent: str = "", ip: str = "") -> str:
     """Note that a device is in use. Returns its id."""
     sid = id_of(token)

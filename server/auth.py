@@ -430,6 +430,35 @@ def _spend_ticket(ticket: str) -> str | None:
     return sid if expiry > time.time() and gen == config.get_auth_generation() else None
 
 
+# ------------------------------------------------------------- file links
+
+FILE_LINK_TTL = 3600        # long enough to watch a video, seeking included
+_file_links: dict[str, tuple[float, int, str, dict]] = {}
+
+
+def issue_file_link(sid: str, what: dict) -> str:
+    """A link that opens exactly one file. A browser that downloads or plays
+    something by itself cannot send the Authorization header, and the sign-in
+    must not appear in a URL."""
+    now = time.time()
+    for t in [t for t, (exp, *_) in _file_links.items() if exp <= now]:
+        _file_links.pop(t, None)
+    while len(_file_links) >= _WS_TICKET_MAX:
+        _file_links.pop(min(_file_links, key=lambda t: _file_links[t][0]), None)
+    ticket = secrets.token_urlsafe(24)
+    _file_links[ticket] = (now + FILE_LINK_TTL, config.get_auth_generation(), sid, what)
+    return ticket
+
+
+def file_link(ticket: str) -> dict | None:
+    """What a link opens; None once it expired or its device was signed out."""
+    expiry, gen, sid, what = _file_links.get(ticket or "", (0, 0, "", None))
+    if what is None or expiry <= time.time() or gen != config.get_auth_generation() \
+            or (sid and not devices.known(sid)):
+        return None
+    return what
+
+
 # --------------------------------------------------- credentials in logs
 
 _CRED_IN_URL = re.compile(r"((?:^|[?&])(?:token|ticket|code|sso)=)[^&\s\"']+")

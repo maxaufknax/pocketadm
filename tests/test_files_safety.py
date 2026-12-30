@@ -386,3 +386,25 @@ def test_delete_route_offers_a_way_out_without_a_trash(tree, monkeypatch):
     assert e.value.status_code == 409 and e.value.headers["X-PocketADM-Code"] == "no-trash"
     asyncio.run(routes.fs_delete(routes.DeleteBody(paths=["/srv/app"])))       # older clients
     assert not (tree / "srv" / "app").exists()
+
+
+def test_a_link_opens_one_file_and_ends_with_the_sign_in(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    from server import auth, config, devices, main
+    monkeypatch.setattr(config, "get_workspaces", lambda: [str(tmp_path)])
+    (tmp_path / "film.txt").write_text("0123456789")
+    (tmp_path / "other.txt").write_text("secret")
+    c = TestClient(main.app)
+    sid = devices.add("Firefox", "10.0.0.1", "password")
+    h = {"Authorization": "Bearer " + auth.issue_token(sid=sid)}
+    url = c.post("/api/fs/link", json={"path": str(tmp_path / "film.txt")}, headers=h).json()["url"]
+    assert c.get(url).text == "0123456789"
+    part = c.get(url, headers={"Range": "bytes=2-4"})           # jumping in a video
+    assert part.status_code == 206 and part.text == "234"
+    assert c.get(url + "&path=" + str(tmp_path / "other.txt")).text == "0123456789"
+    assert c.get("/api/fs/open?ticket=guess").status_code == 403
+    assert c.post("/api/fs/link", json={"path": str(tmp_path / "gone")}, headers=h).status_code == 404
+    assert c.post("/api/fs/link", json={"path": str(tmp_path / "film.txt")}).status_code == 401
+    devices.end(sid)
+    assert c.get(url).status_code == 403

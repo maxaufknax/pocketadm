@@ -1,0 +1,6 @@
+# Only what is a mistake, not a matter of taste: undefined and unused names,
+# syntax errors, shared default arguments, closures over a loop variable.
+include = ["server/**/*.py", "push-relay/**/*.py", "tests/**/*.py"]
+
+[lint]
+select = ["F", "E9", "B006", "B023"]

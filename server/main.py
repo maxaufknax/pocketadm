@@ -13,20 +13,22 @@ from . import (agents, ai, appstore, audit, auth, backups, bootstrap, chats,
                servicegroups, sessions, skills, snapshots, sysinfo, tasks, terminal,
                termsessions, updates)
 from . import (accounts, activity, alerts, channel, gameservers, inventory, memory, signin, suggestions, trash, uploads, watch, webfiles)
-from .routes import access, files as file_routes
+from .routes import access, files as file_routes, home as home_routes
 
 app = FastAPI(title="Helmsman", docs_url=None, redoc_url=None)
 auth.bootstrap_password()
 auth.install_log_redaction()
 
 authed = Depends(auth.require_auth)
-for _routes in (access, file_routes):
+for _routes in (access, file_routes, home_routes):
     app.include_router(_routes.router)
+app.include_router(file_routes.link_router)
 
 # Demo instances are a public read-only playground: every mutation is blocked.
 # A WebSocket ticket changes nothing — without it the demo's chat and terminal
 # could not even connect.
-DEMO_ALLOW = {"/api/login", "/api/notifications/seen", "/api/ws/ticket", "/api/watch/channel/read"}
+DEMO_ALLOW = {"/api/login", "/api/notifications/seen", "/api/ws/ticket", "/api/watch/channel/read",
+              "/api/fs/link", "/api/logout"}
 
 
 @app.middleware("http")
