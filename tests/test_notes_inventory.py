@@ -143,7 +143,7 @@ def test_old_apps_still_read_and_write_memory_text(notes_dir):
 # ------------------------------------------------------------------ records
 
 def test_records_answer_did_the_updates_go_well(tmp_path, monkeypatch):
-    from server import activity, audit, dockerapi, jobs, updates
+    from server import audit, dockerapi, jobs, updates
     audit_file = tmp_path / "audit.jsonl"
     now = time.time()
     audit_file.write_text("\n".join(json.dumps(e) for e in [

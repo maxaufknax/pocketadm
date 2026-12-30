@@ -1,7 +1,6 @@
 """The push relay on pocketadm.com: phones register a token and get a
 capability, servers send with it, Apple's answers are honoured, nothing is kept
 that does not have to be."""
-import asyncio
 import base64
 import importlib.util
 import json

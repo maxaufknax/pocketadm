@@ -9,7 +9,7 @@ import re
 import secrets
 import time
 
-from . import config
+from . import config, store
 
 CHATS_DIR = config.DATA_DIR / "chats"
 CHATS_DIR.mkdir(exist_ok=True)
@@ -46,7 +46,7 @@ def save(chat: dict) -> None:
     # or leak to the next. The seeded sample is written directly by demodata.
     if config.DEMO:
         return
-    _path(chat["id"]).write_text(json.dumps(chat))
+    store.write_json(_path(chat["id"]), chat)
 
 
 def load(chat_id: str) -> dict | None:
@@ -130,7 +130,7 @@ def _save_quiet(chat: dict) -> None:
     """Save without moving the chat to the top: pinning is not a new message."""
     if config.DEMO:
         return
-    _path(chat["id"]).write_text(json.dumps(chat))
+    store.write_json(_path(chat["id"]), chat)
 
 
 def export_markdown(chat_id: str) -> str | None:

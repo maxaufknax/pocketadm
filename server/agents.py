@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from . import ai, audit, cmdpolicy, config
+from . import ai, audit, cmdpolicy, config, store
 
 NOTIF_FILE = config.DATA_DIR / "notifications.json"
 MAX_NOTIFICATIONS = 120
@@ -167,12 +167,12 @@ def add_notification(source: str, status: str, title: str, body: str,
             prev["steps"] = steps
         items.remove(prev)
         items.insert(0, prev)
-        NOTIF_FILE.write_text(json.dumps(items[:MAX_NOTIFICATIONS]))
+        store.write_json(NOTIF_FILE, items[:MAX_NOTIFICATIONS])
         return {**prev, "_repeat": True}
     notif = {"id": secrets.token_hex(5), "time": time.time(), "source": source,
              "status": status, "title": title[:120], "body": body[:6000],
              "steps": steps or [], "fp": fp, "count": 1, "last_seen": time.time()}
-    NOTIF_FILE.write_text(json.dumps(([notif] + items)[:MAX_NOTIFICATIONS]))
+    store.write_json(NOTIF_FILE, ([notif] + items)[:MAX_NOTIFICATIONS])
     return notif
 
 
@@ -183,7 +183,7 @@ def annotate_notification(notif_id: str, **fields) -> None:
     for n in items:
         if n["id"] == notif_id:
             n.update(fields)
-    NOTIF_FILE.write_text(json.dumps(items[:MAX_NOTIFICATIONS]))
+    store.write_json(NOTIF_FILE, items[:MAX_NOTIFICATIONS])
 
 
 def delete_notification(notif_id: str) -> bool:
@@ -191,7 +191,7 @@ def delete_notification(notif_id: str) -> bool:
     kept = [n for n in items if n["id"] != notif_id]
     if len(kept) == len(items):
         return False
-    NOTIF_FILE.write_text(json.dumps(kept))
+    store.write_json(NOTIF_FILE, kept)
     return True
 
 
@@ -200,7 +200,7 @@ def _mark_pushed(notif_id: str) -> None:
     for n in items:
         if n["id"] == notif_id:
             n["last_push"] = time.time()
-    NOTIF_FILE.write_text(json.dumps(items[:MAX_NOTIFICATIONS]))
+    store.write_json(NOTIF_FILE, items[:MAX_NOTIFICATIONS])
 
 
 def notifications(limit: int = 50) -> dict:

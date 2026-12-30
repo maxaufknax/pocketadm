@@ -12,7 +12,7 @@ import json
 import time
 from collections import deque
 
-from . import activity, config, sysinfo
+from . import activity, config, store, sysinfo
 
 INTERVAL = 10
 HISTORY = deque(maxlen=720)  # 720 × 10s = 2h
@@ -110,7 +110,7 @@ def _fold_bucket() -> None:
     HISTORY_LONG.append(point)
     _bucket = []
     try:
-        LONG_FILE.write_text(json.dumps(list(HISTORY_LONG)))
+        store.write_json(LONG_FILE, list(HISTORY_LONG))
     except OSError:
         pass
 

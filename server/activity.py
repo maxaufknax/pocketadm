@@ -25,7 +25,7 @@ import secrets
 import time
 from datetime import datetime
 
-from . import config
+from . import config, store
 
 FILE = config.DATA_DIR / "activity.jsonl"
 MAX_LINES = 6000
@@ -83,7 +83,7 @@ def _maybe_trim() -> None:
             return
         lines = FILE.read_text(errors="replace").splitlines()
         if len(lines) > _TRIM_AT:
-            FILE.write_text("\n".join(lines[-MAX_LINES:]) + "\n")
+            store.write_atomic(FILE, "\n".join(lines[-MAX_LINES:]) + "\n")
     except Exception:
         pass
 

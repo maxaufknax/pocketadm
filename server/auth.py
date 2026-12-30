@@ -20,7 +20,7 @@ import time
 
 from fastapi import HTTPException, Request, WebSocket
 
-from . import config
+from . import config, store
 
 try:                       # optional: pretty QR for the 2FA setup screen
     import segno
@@ -65,8 +65,7 @@ def _rl_load() -> None:
 
 def _rl_save() -> None:
     try:
-        _RL_FILE.write_text(json.dumps(_failed))
-        os.chmod(_RL_FILE, 0o600)
+        store.write_json(_RL_FILE, _failed)
     except Exception:
         pass  # a persistence hiccup must never block a legitimate login
 

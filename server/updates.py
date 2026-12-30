@@ -14,7 +14,7 @@ import time
 
 import httpx
 
-from . import ai, config, dockerapi, jobs, snapshots
+from . import ai, config, dockerapi, jobs, snapshots, store
 
 _cache: dict = {"time": 0, "result": None}
 CACHE_TTL = 1800
@@ -346,9 +346,7 @@ def _note_pending_since(results: list[dict], now: float) -> None:
             seen.pop(r["image"], None)
     if seen != before:
         try:
-            tmp = SEEN_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(seen))
-            tmp.replace(SEEN_FILE)
+            store.write_json(SEEN_FILE, seen)
         except OSError:
             pass
 
@@ -690,7 +688,7 @@ def _remember_explanation(image: str, digest: str, lang: str, text: str) -> None
     data = {k: v for k, v in _explain_store().items() if time.time() - v.get("t", 0) < _EXPLAIN_TTL}
     data[f"{image}|{digest}|{(lang or 'en')[:2]}"] = {"t": time.time(), "text": text}
     try:
-        EXPLAIN_FILE.write_text(json.dumps(dict(list(data.items())[-300:])))
+        store.write_json(EXPLAIN_FILE, dict(list(data.items())[-300:]))
     except OSError:
         pass
 

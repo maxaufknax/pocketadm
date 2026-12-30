@@ -4,14 +4,16 @@ snapshots metadata, reports. NOT the apps' data volumes — those need a real
 backup tool (restic/borg), which the Checks tab nags about.
 """
 import io
+import re
 import tarfile
 import time
 
-from . import config
+from . import config, store
 
 # regenerable caches that would only bloat the archive
 _EXCLUDE_FILES = {"catalog-remote.json"}
 _EXCLUDE_DIRS = {"tmp", "home"}          # /data/home = CLI tool installs (large)
+_LEFTOVER = re.compile(r"\.bak$|\.damaged-\d+$|^\..+\.tmp$")    # see store.py
 _MAX_RESTORE_BYTES = 200 * 1024 * 1024   # decompressed safety cap
 
 
@@ -23,7 +25,8 @@ def export_archive() -> tuple[str, bytes]:
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for path in sorted(root.rglob("*")):
             rel = path.relative_to(root)
-            if rel.parts[0] in _EXCLUDE_DIRS or rel.name in _EXCLUDE_FILES:
+            if rel.parts[0] in _EXCLUDE_DIRS or rel.name in _EXCLUDE_FILES \
+                    or _LEFTOVER.search(rel.name):
                 continue
             if path.is_file() and not path.is_symlink():
                 tar.add(path, arcname=str(rel))
@@ -56,7 +59,7 @@ def restore_archive(data: bytes) -> list[str]:
             f = tar.extractfile(m)
             if f is None:
                 continue
-            target.write_bytes(f.read())
+            store.write_atomic(target, f.read())
             restored.append(name)
     # the restored settings.json must become live immediately
     config.settings.clear()

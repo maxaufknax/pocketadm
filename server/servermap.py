@@ -15,7 +15,7 @@ import os
 import shutil
 import time
 
-from . import dockerapi, hostuser, hostrun, records
+from . import dockerapi, hostuser, records
 
 TTL = 600          # seconds; docker topology rarely changes faster
 MAX_CHARS = 9000

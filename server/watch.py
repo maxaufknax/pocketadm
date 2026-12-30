@@ -33,11 +33,12 @@ import json
 import re
 import secrets
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import httpx
 
-from . import accounts, activity, agents, ai, audit, channel, config, engines, probes, push
+from . import (accounts, activity, agents, ai, audit, channel, config, engines, probes, push,
+               store)
 
 STATE_FILE = config.DATA_DIR / "watch_state.json"
 
@@ -158,7 +159,7 @@ def save_state(state: dict) -> None:
         if key in state:
             state[key] = state[key][-cap:]
     try:
-        STATE_FILE.write_text(json.dumps(state))
+        store.write_json(STATE_FILE, state)
     except OSError:
         pass
 

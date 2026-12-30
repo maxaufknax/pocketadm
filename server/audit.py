@@ -9,7 +9,7 @@ and did the AI touch anything overnight?*
 import json
 import time
 
-from . import config
+from . import config, store
 
 LOG_FILE = config.DATA_DIR / "audit.jsonl"
 MAX_LINES = 5000          # rotate: keep the newest N events
@@ -85,7 +85,7 @@ def _maybe_trim() -> None:
                 return
         lines = LOG_FILE.read_text(errors="replace").splitlines()
         if len(lines) > _TRIM_AT:
-            LOG_FILE.write_text("\n".join(lines[-MAX_LINES:]) + "\n")
+            store.write_atomic(LOG_FILE, "\n".join(lines[-MAX_LINES:]) + "\n")
     except Exception:
         pass
 

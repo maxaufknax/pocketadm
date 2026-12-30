@@ -81,7 +81,7 @@ def inspect_container(cid: str) -> dict:
 
 def container_detail(cid: str) -> dict:
     c = _by_id(cid) or list_containers()[0]
-    env = [f"TZ=Europe/Berlin", "PUID=1000", "PGID=1000",
+    env = ["TZ=Europe/Berlin", "PUID=1000", "PGID=1000",
            f"{c['compose_service'].upper()}_PASSWORD=never-shown"]
     from . import dockerapi  # noqa: E402 — masking lives with the real data
     healthy = c["health"] == "healthy"

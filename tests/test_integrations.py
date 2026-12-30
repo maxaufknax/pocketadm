@@ -10,7 +10,7 @@ right auth header itself. These tests pin two things:
 """
 import pytest
 
-from server import config, integrations
+from server import integrations
 
 
 @pytest.fixture

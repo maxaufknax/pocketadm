@@ -15,11 +15,10 @@ upgrade does not start with an empty channel.
 from __future__ import annotations
 
 import json
-import os
 import secrets
 import time
 
-from . import config
+from . import config, store
 
 CHANNEL_FILE = config.DATA_DIR / "watch_channel.json"
 CAP = 500
@@ -71,9 +70,7 @@ def _load() -> dict:
 def _save(data: dict) -> None:
     data["messages"] = data.get("messages", [])[-CAP:]
     try:
-        tmp = CHANNEL_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False))
-        os.replace(tmp, CHANNEL_FILE)
+        store.write_json(CHANNEL_FILE, data)
     except OSError:
         pass
 

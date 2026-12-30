@@ -5,7 +5,6 @@ Pictures go to models that can see them, and when a model refuses them the
 turn goes on with the file's path instead of failing."""
 import asyncio
 import base64
-import json
 
 import pytest
 

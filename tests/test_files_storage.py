@@ -1,7 +1,6 @@
 """The file browser: host paths, hidden files, drives, sizes, search, and the
 files it must never hand out."""
 import asyncio
-import os
 
 import pytest
 

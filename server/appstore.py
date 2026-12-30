@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config, dockerapi
+from . import config, dockerapi, store
 
 CATALOG_FILE = Path(__file__).parent / "catalog.json"
 APPS_DIR = config.DATA_DIR / "apps"
@@ -81,7 +81,7 @@ async def refresh_remote(force: bool = False) -> dict:
         entry["error"] = f"{type(e).__name__}: {e}"[:200]
         if rc and rc.get("url") == url:      # keep last good apps on failure
             entry["apps"] = rc.get("apps", [])
-    REMOTE_CACHE.write_text(json.dumps(entry))
+    store.write_json(REMOTE_CACHE, entry)
     return catalog_info()
 
 

@@ -12,7 +12,6 @@ key, every client reads the one link format, and the SSH installer picks the
 link up.
 """
 import base64
-import datetime as dt
 import hashlib
 import json
 import pathlib

@@ -20,7 +20,7 @@ import asyncio
 
 import pytest
 
-from server import agents, ai, cmdpolicy, config, sessions
+from server import agents, ai, config, sessions
 from server.cmdpolicy import host_is_local, is_read_only, touches_protected, url_is_local
 
 

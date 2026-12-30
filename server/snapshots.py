@@ -6,13 +6,12 @@ moving upstream tag can't take it away) together with the names of the
 containers that ran on it. Rolling back recreates those containers on the
 snapshot image — same config, previous version.
 """
-import asyncio
 import json
 import re
 import secrets
 import time
 
-from . import config, dockerapi, jobs
+from . import config, dockerapi, jobs, store
 
 SNAP_FILE = config.DATA_DIR / "snapshots.json"
 SNAP_REPO = "helmsman/snapshot"
@@ -27,7 +26,7 @@ def _load() -> list[dict]:
 
 
 def _save(items: list[dict]) -> None:
-    SNAP_FILE.write_text(json.dumps(items, indent=1))
+    store.write_json(SNAP_FILE, items, indent=1)
 
 
 def list_snapshots() -> list[dict]:

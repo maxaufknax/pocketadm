@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from . import ai, config, dockerapi, permissions, sysinfo, updates
+from . import ai, config, dockerapi, permissions, store, sysinfo, updates
 
 REPORTS_DIR = config.DATA_DIR / "reports"
 REPORTS_DIR.mkdir(exist_ok=True)
@@ -618,7 +618,7 @@ async def run_report(trigger: str = "manual") -> dict:
         "checks": checks,
     }
     fname = time.strftime("%Y%m%d-%H%M%S", time.localtime(started)) + ".json"
-    (REPORTS_DIR / fname).write_text(json.dumps(report))
+    store.write_json(REPORTS_DIR / fname, report)
     _prune_history()
     return decorate(report)
 

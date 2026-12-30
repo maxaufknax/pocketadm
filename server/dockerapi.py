@@ -579,7 +579,7 @@ async def recreate_container(cid: str, on_progress, image: str | None = None) ->
         r = await client().post(f"/containers/{new_id}/start")
         if r.status_code >= 400:
             raise RuntimeError(r.json().get("message", r.text)[:300])
-        on_progress(f"Removing old container …")
+        on_progress("Removing old container …")
         await client().delete(f"/containers/{backup}", params={"force": "true"})
         return new_id[:12]
     except Exception:

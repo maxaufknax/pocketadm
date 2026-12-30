@@ -11,7 +11,7 @@ import json
 import secrets
 import time
 
-from . import config
+from . import config, store
 
 _FILE = config.DATA_DIR / "permission-requests.json"
 _MAX = 100
@@ -27,7 +27,7 @@ def _load() -> list[dict]:
 
 def _save(items: list[dict]) -> None:
     try:
-        _FILE.write_text(json.dumps(items[:_MAX]))
+        store.write_json(_FILE, items[:_MAX])
     except Exception:
         pass
 

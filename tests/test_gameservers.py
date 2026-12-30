@@ -3,7 +3,6 @@ real socket, join/leave detection between two looks, nothing reported for what
 was already going on at the first look, and settings that reject nonsense."""
 import asyncio
 import json
-import struct
 
 import pytest
 

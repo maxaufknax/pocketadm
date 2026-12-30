@@ -22,7 +22,7 @@ import time
 
 import httpx
 
-from . import config
+from . import config, store
 
 DEVICES_FILE = config.DATA_DIR / "push_devices.json"
 DEFAULT_RELAY = "https://pocketadm.com/push"
@@ -50,8 +50,7 @@ def _load() -> list[dict]:
 
 def _save(devices: list[dict]) -> None:
     try:
-        DEVICES_FILE.write_text(json.dumps(devices[-MAX_DEVICES:]))
-        os.chmod(DEVICES_FILE, 0o600)
+        store.write_json(DEVICES_FILE, devices[-MAX_DEVICES:])
     except OSError:
         pass
 

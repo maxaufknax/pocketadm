@@ -1,8 +1,9 @@
 """Helmsman configuration — env-driven with sane defaults and first-run bootstrap."""
-import json
 import os
 import secrets
 from pathlib import Path
+
+from . import store
 
 VERSION = "0.26.1"
 
@@ -25,20 +26,26 @@ _SECRET_FILE = DATA_DIR / "secret.key"
 
 
 def _load_settings() -> dict:
-    if _SETTINGS_FILE.exists():
-        try:
-            return json.loads(_SETTINGS_FILE.read_text())
-        except Exception:
-            return {}
-    return {}
+    """The stored settings. A damaged file is replaced by its last good version;
+    if there is none, this raises: starting with empty settings would silently
+    turn off two-factor sign-in and revive revoked sessions."""
+    value = store.read_json(_SETTINGS_FILE, {}, backup=True, strict=True)
+    if not isinstance(value, dict):
+        raise store.Damaged(f"{_SETTINGS_FILE} does not hold settings")
+    return value
 
 
 def save_settings(settings: dict) -> None:
-    _SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
-    os.chmod(_SETTINGS_FILE, 0o600)
+    store.write_json(_SETTINGS_FILE, settings, indent=2, backup=True)
 
 
-settings = _load_settings()
+try:
+    settings = _load_settings()
+except store.Damaged as _e:
+    raise SystemExit(
+        f"PocketADM will not start: {_e}.\n"
+        f"Put a good copy back, or move the file away to start with fresh settings "
+        f"(two-factor sign-in, API keys and integrations then have to be set up again).")
 
 # migrate v1 single-provider settings to per-provider keys
 if "ai_api_key" in settings and "ai_keys" not in settings:
@@ -62,8 +69,7 @@ def get_secret() -> bytes:
     if _SECRET_FILE.exists():
         return _SECRET_FILE.read_bytes()
     key = secrets.token_bytes(32)
-    _SECRET_FILE.write_bytes(key)
-    os.chmod(_SECRET_FILE, 0o600)
+    store.write_atomic(_SECRET_FILE, key)
     return key
 
 

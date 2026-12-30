@@ -41,8 +41,8 @@ from pathlib import Path
 
 import httpx
 
-from . import (audit, chats, cmdpolicy, config, hostrun, integrations, localai, memory,
-               records, skills, uploads)
+from . import (audit, config, hostrun, integrations, localai, memory,
+               records, skills, store, uploads)
 
 MAX_TOOL_OUTPUT = 12000
 MAX_TURNS = 25
@@ -733,7 +733,9 @@ def is_protected_path(path) -> bool:
     if p.name == ".credentials.json" or (p.name == "auth.json" and p.parent.name == ".codex") \
             or (p.name == ".env" and p.parent.name == ".vibe"):
         return True
-    if p.name not in _DATA_SECRETS:
+    # settings.json.bak, settings.json.damaged-…, .settings.json.ab12.tmp hold the same keys
+    if p.name not in _DATA_SECRETS and not re.match(
+            r"^\.?(settings\.json|secret\.key|admin\.pw|sessions\.json|app-backups\.json)\b", p.name):
         return False
     data = Path(os.path.realpath(str(config.DATA_DIR)))
     if p.parent == data:
@@ -1292,7 +1294,7 @@ def _persist_usage(cfg: dict, usage: dict, cost: float | None) -> None:
         # keep last 90 days
         for old in sorted(data)[:-90]:
             del data[old]
-        _USAGE_FILE.write_text(json.dumps(data, indent=1))
+        store.write_json(_USAGE_FILE, data, indent=1)
     except Exception:
         pass
 

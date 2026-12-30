@@ -302,7 +302,7 @@ def test_screenshots_are_replaced_new_first_old_after(mod, monkeypatch, tmp_path
 
 
 def test_store_shots_compositor_writes_both_languages(tmp_path):
-    PIL = pytest.importorskip("PIL")
+    pytest.importorskip("PIL")
     from PIL import Image
     raw = tmp_path / "raw"
     raw.mkdir()

@@ -2,7 +2,6 @@
 phones: what lands where, what the watch may do when asked, and that a phone
 nobody looks at hears about the assistant."""
 import asyncio
-import json
 import time
 
 import pytest
