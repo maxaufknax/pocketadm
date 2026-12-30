@@ -89,7 +89,8 @@
   color-scheme: light;
   --bg: #eef1f6; --bg2: #ffffff; --bg3: #e7ecf3; --border: #d4dce8;
   --text: #17202b; --muted: #5a6a7d;
-  --accent: #2563eb; --accent2: #0d9488; --danger: #dc2626; --warn: #b45309;
+  /* dark enough to be read on their own tint, which is how labels use them */
+  --accent: #1c4bcf; --accent2: #0b635c; --danger: #ab1919; --warn: #8f3d06;
   --on-accent: #ffffff;
   --term-bg: #101828; --term-fg: #e3e8f0; --term-accent: #5eead4; --term-muted: #94a3b8;
   --canvas-bg: #ffffff; --chart-1: #2563eb; --chart-2: #0d9488; --chart-3: #d97706;
@@ -97,7 +98,7 @@
   --shadow-lg: 0 16px 48px rgba(16, 24, 40, .2);
   --tile-border: rgba(15, 23, 42, .08);
   --tint-sat: 55%; --tint-l1: 91%; --tint-l2: 83%;
-  --tint-fg-l: 34%;
+  --tint-fg-l: 27%;
 }
 
 /* brief cross-fade when switching themes (class added by JS) */
@@ -653,8 +654,8 @@ details.codefold pre { margin: 0 !important; border-top-left-radius: 0 !importan
   font-size: 14.5px; line-height: 1.45; word-break: break-word; max-width: 100%;
 }
 .wmsg.watch .wbubble { background: var(--bg2); border: 1px solid var(--border); border-bottom-left-radius: 5px; }
-.wmsg.user .wbubble { background: var(--accent); color: #fff; border-bottom-right-radius: 5px; }
-.wmsg.user .wbubble a { color: #fff; text-decoration: underline; }
+.wmsg.user .wbubble { background: var(--accent); color: var(--on-accent); border-bottom-right-radius: 5px; }
+.wmsg.user .wbubble a { color: var(--on-accent); text-decoration: underline; }
 .wbubble.sev-crit { border-left: 3px solid var(--danger); }
 .wbubble.sev-warn { border-left: 3px solid var(--warn); }
 .wbubble p:first-child { margin-top: 0; }
@@ -3006,3 +3007,12 @@ details.more[open] > summary { margin-bottom: 8px; }
   #rail-search:hover { color: var(--text); }
 }
 #banners { flex: none; }
+
+/* ---- reading and tapping ---- */
+:root:not([data-theme="daybreak"]) .badge { color: #1c0505; }
+@media (pointer: coarse) {
+  .svc-group-head { min-height: 34px; }
+  .chip.portchip, .tool-term { min-height: 28px; min-width: 32px; justify-content: center; align-items: center; display: inline-flex; }
+  .wkebab, .wdetail-toggle, .files-crumbs button { min-height: 30px; min-width: 30px; }
+  .row-label, label:not(.switch):has(> input[type="checkbox"]) { min-height: 32px; }
+}

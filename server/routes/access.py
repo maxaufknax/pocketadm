@@ -63,7 +63,7 @@ def _welcome(request: Request, via: str, detail: str, name: str = "") -> str:
     device = (name or "").strip()[:60] or devices.describe(request.headers.get("user-agent", ""))[0]
     audit.record("login", target=ip, detail=f"{device} ({detail})")
     push.notify("New sign-in", f"{device} signed in from {ip}. If that was not you, sign it out under "
-                "Settings → Devices and change the password.",
+                "Settings → Security and change the password.",
                 kind="security", importance="important", thread="security")
     return token
 

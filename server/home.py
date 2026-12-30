@@ -66,6 +66,7 @@ def broken(groups: list[dict]) -> list[dict]:
         for c in g["containers"]:
             code, since = _exit_code(c.get("status", "")), _ago(c.get("status", ""))
             name = c.get("display_name") or c["name"]
+            name = "It" if name == g["name"] else name          # the title says it already
             if c["state"] == "restarting":
                 found = ("crit", f"{name} keeps crashing and starting again")
             elif c["state"] == "dead":

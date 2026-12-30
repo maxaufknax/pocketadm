@@ -9,7 +9,7 @@ const THEMES = {
   "midnight": { label: "Midnight", p: ["#000000", "#0b0b10", "#22d3ee", "#34d399"] },
   "aurora":   { label: "Aurora",   p: ["#0c0a13", "#14111f", "#a78bfa", "#5eead4"] },
   "ember":    { label: "Ember",    p: ["#14100b", "#1b1611", "#fb923c", "#86efac"] },
-  "daybreak": { label: "Daybreak", p: ["#eef1f6", "#ffffff", "#2563eb", "#0d9488"] },
+  "daybreak": { label: "Daybreak", p: ["#eef1f6", "#ffffff", "#1c4bcf", "#0b635c"] },
 };
 
 function cssVar(name) {
@@ -106,7 +106,7 @@ function renderThemeGrid() {
   grid.append(card("auto", "Auto", el("div", { class: "tp",
     style: "background:linear-gradient(105deg,#0b0f14 49.6%,#eef1f6 50.4%)" },
     el("span", { class: "tp-bar",
-      style: "background:linear-gradient(105deg,#4da3ff 49.6%,#2563eb 50.4%)" }))));
+      style: "background:linear-gradient(105deg,#4da3ff 49.6%,#1c4bcf 50.4%)" }))));
   for (const [key, t] of Object.entries(THEMES)) {
     grid.append(card(key, t.label, el("div", { class: "tp", style: `background:${t.p[0]}` },
       el("span", { class: "tp-card", style: `background:${t.p[1]}` }),
