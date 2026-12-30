@@ -6,7 +6,7 @@ so a public demo instance can show the full UI without touching a real host.
 import random
 import time
 
-from . import config, tasks
+from . import config, store, tasks
 
 _NOW = time.time()
 
@@ -317,13 +317,41 @@ _DEMO_FEED = [
 ]
 
 
+_DEMO_AUDIT = [
+    ("login", "192.168.1.20", "ui", "iPhone (password)", "ok"),
+    ("container_action", "jellyfin", "ui", "restart", "ok"),
+    ("agent_tool", "run_command", "agent", "docker compose pull jellyfin", "ok"),
+    ("update_apply", "grafana/grafana:11.1.0", "ui", "", "ok"),
+    ("login_failed", "192.168.1.31", "ui", "wrong password", "warn"),
+    ("app_install", "Vaultwarden", "ui", "port 8222", "ok"),
+    ("watch_run", "", "watch", "nothing new", "ok"),
+]
+
+
+def seed_audit() -> None:
+    """The log every visitor sees: always this one, never what other visitors did
+    (versions before 0.27 kept their sign-ins here, with the address)."""
+    from . import activity, audit
+    now = time.time()
+    store.write_atomic(audit.LOG_FILE, "".join(json.dumps(
+        {"t": round(now - (len(_DEMO_AUDIT) - i) * 5400, 3), "action": action, "target": target, "source": source,
+         "detail": detail, "status": status, "actor": "admin"}) + "\n"
+        for i, (action, target, source, detail, status) in enumerate(_DEMO_AUDIT)))
+    if not activity.EVENTS:
+        activity.load()
+    ours = [e for e in activity.EVENTS if e.get("source") == "demo"]
+    if len(ours) < len(activity.EVENTS):
+        activity.EVENTS.clear()
+        activity.EVENTS.extend(ours)
+        store.write_atomic(activity.FILE, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in ours))
+
+
 def start_activity() -> None:
     """A believable history, and now and then a new event — so the live feed
     in the demo shows what it does."""
     import asyncio
     from . import activity
-    if not activity.EVENTS:
-        activity.load()
+    seed_audit()
     if not activity.EVENTS:
         now = time.time()
         for i, (cat, kind, title, detail, sev, target) in enumerate(_DEMO_FEED):

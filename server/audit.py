@@ -63,6 +63,8 @@ ACTIONS = {
 def record(action: str, target: str = "", source: str = "ui",
            detail: str = "", status: str = "ok", actor: str = "admin") -> None:
     """Append one event. Never raises — auditing must not break a request."""
+    if config.DEMO:
+        return      # everyone may read this log there: a visitor's address stays out of it
     try:
         entry = {"t": round(time.time(), 3), "action": action, "target": target[:200],
                  "source": source, "detail": detail[:500], "status": status, "actor": actor}

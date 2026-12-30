@@ -17,7 +17,8 @@ async def apps():
             info.update(home.web_address(set(info["containers"]), found))
     return {"catalog": appstore.offer(), "installed": installed,
             "catalog_info": appstore.catalog_info(),
-            "host": {"public": bool(hostnet.public_ipv4()), "addresses": hostnet.addresses()}}
+            "host": {"public": False, "addresses": ["192.168.1.10"]} if config.DEMO else
+                    {"public": bool(hostnet.public_ipv4()), "addresses": hostnet.addresses()}}
 
 
 @router.post("/api/apps/catalog/refresh", dependencies=[authed])
