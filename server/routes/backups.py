@@ -82,7 +82,7 @@ class BackupBody(BaseModel):
 @router.post("/api/app-backups/restore", dependencies=[authed])
 async def restore(body: BackupBody):
     try:
-        return {"job_id": appbackup.start_restore(body.id).id}
+        return {"job_id": (await appbackup.start_restore(body.id)).id}
     except (ValueError, OSError) as e:
         raise HTTPException(400, str(e))
 

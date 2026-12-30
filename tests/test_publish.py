@@ -66,10 +66,15 @@ def server(monkeypatch, tmp_path):
 
     async def nothing(*args):
         return None
+
+    async def target(name):
+        if name not in Server.nets:
+            raise ValueError("gone")
+        return {"container": name}
     Server.nets = {k: (m, dict(n)) for k, (m, n) in Server.nets.items()}
     Server.calls, Server.listed, Server.broken = [], [], False
     monkeypatch.setattr(publish, "FILE", tmp_path / "published.json")
-    for name, value in {"_networks": networks, "_leave": leave, "proxy": the_proxy, "_npm_publish": add,
+    for name, value in {"_networks": networks, "_leave": leave, "proxy": the_proxy, "_npm_publish": add, "target": target,
                         "_wait_until_it_answers": nothing}.items():
         monkeypatch.setattr(publish, name, value)
     monkeypatch.setattr(publish.recreate, "_call", call)
@@ -122,6 +127,21 @@ async def test_a_lost_link_is_put_back(server):
 
 
 @run
+async def test_removing_after_the_proxy_changed(server, monkeypatch):
+    await publish.publish("wiki.example.com", "wiki", 80, lambda line: None)
+
+    async def another():
+        return {"kind": "caddy", "container": "caddy", "needs": ""}
+    monkeypatch.setattr(publish, "proxy", another)
+    server.listed = [{"name": "proxy", "image": "jc21/nginx-proxy-manager:2"}]      # stopped, and would bring it back
+    with pytest.raises(ValueError, match="stopped"):
+        await publish.remove("wiki.example.com")
+    server.listed = []
+    await publish.remove("wiki.example.com")
+    assert publish.records() == [] and "web" not in server.nets["wiki"][1]
+
+
+@run
 async def test_dns_in_plain_words(monkeypatch):
     dns = {"new.example.com": [], "here.example.com": ["203.0.113.9"], "there.example.com": ["198.51.100.1"]}
 
@@ -150,6 +170,7 @@ async def test_secrets_go_to_the_proxy_unseen(monkeypatch):
     monkeypatch.setattr(config, "settings", {"npm": {"token": "geheim"}})
     with pytest.raises(publish.SignIn):
         await publish._npm("npm", "POST", "/x", {"a": 'quote " and \\ and\nline'})
+    assert "npm" not in config.settings             # so the app asks for the sign-in again
     assert "geheim" not in " ".join(seen["cmd"]) and "geheim" in seen["stdin"]
     assert len([line for line in seen["stdin"].splitlines() if line.startswith("data")]) == 1
 

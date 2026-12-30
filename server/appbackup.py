@@ -142,6 +142,15 @@ _sizes: dict[str, tuple[float, int, bool]] = {}     # source -> (when, bytes, at
 _measuring: asyncio.Task | None = None
 
 
+def _holds_backups(path: str, target: str) -> bool:
+    """Are the backups inside this folder of the server? Copying it would copy
+    every earlier backup into each new one, and a restore would clear them."""
+    if not path or not target:
+        return False
+    place = files.real(files.HOST + target.rstrip("/") + "/" + FOLDER)
+    return files.within(place, [files.real(files.HOST + path)])
+
+
 def _sources(raw: list[dict], app: str, s: dict) -> list[dict]:
     """The volumes and folders the app's containers keep their data in."""
     out: dict[str, dict] = {}
@@ -154,7 +163,8 @@ def _sources(raw: list[dict], app: str, s: dict) -> list[dict]:
                 src = {"key": f"folder:{m['Source']}", "type": "folder", "name": m["Source"]}
             else:
                 continue
-            known = out.setdefault(src["key"], {**src, "at": m.get("Destination", ""), "writes": False})
+            known = out.setdefault(src["key"], {**src, "at": m.get("Destination", ""), "writes": False,
+                                                "holds": _holds_backups(m.get("Source", ""), s["target"])})
             known["writes"] = known["writes"] or bool(m.get("RW"))
     # a folder inside another one of the same app is already in that copy
     folders = [x["name"] for x in out.values() if x["type"] == "folder"]
@@ -163,9 +173,10 @@ def _sources(raw: list[dict], app: str, s: dict) -> list[dict]:
     for x in kept:
         _, x["size"], x["more"] = _sizes.get(x["key"], (0, None, False))
         big = (x["size"] or 0) > BIG
-        x["note"] = "" if x["writes"] and not big else "very big" if x["writes"] else "the app only reads it"
+        x["note"] = "the backups themselves are in it" if x["holds"] else "" if x["writes"] and not big else \
+            "very big" if x["writes"] else "the app only reads it"
         key = f"{app}|{x['key']}"
-        x["on"] = key in s["take"] or (key not in s["skip"] and not x["note"])
+        x["on"] = not x["holds"] and (key in s["take"] or (key not in s["skip"] and not x["note"]))
     return sorted(kept, key=lambda x: (not x["on"], x["name"]))
 
 
@@ -274,9 +285,23 @@ async def _discard(cid: str) -> None:
     await dockerapi.client().delete(f"/containers/{cid}", params={"force": "true"})
 
 
-def _carries_others(members: list[dict]) -> bool:
-    """A reverse proxy: stopping it cuts every other app (and this page) off."""
-    return any(p["public"] in (80, 443) for c in members for p in c.get("ports") or [])
+def _guests(raw: list[dict]) -> dict[str, set[str]]:
+    """Containers whose network others use (a VPN's, mostly) -> those others.
+    They lose the network for good when it restarts without them."""
+    out: dict[str, set[str]] = {}
+    for c in raw:
+        mode = (c.get("HostConfig") or {}).get("NetworkMode", "")
+        if mode.startswith("container:") and c.get("State") == "running":
+            out.setdefault(mode[10:22], set()).add(c["Id"][:12])
+    return out
+
+
+def _needed_by_others(members: list[dict], raw: list[dict]) -> bool:
+    """A reverse proxy, or a VPN other apps go through: stopping it cuts them
+    off (and maybe this page)."""
+    ids, guests = {c["id"] for c in members}, _guests(raw)
+    return any(p["public"] in (80, 443) for c in members for p in c.get("ports") or []) \
+        or any(guests.get(i, set()) - ids for i in ids)
 
 
 def _size(n: float) -> str:
@@ -289,10 +314,11 @@ def _named(x: dict) -> str:
     return x["at"] if re.fullmatch(r"[0-9a-f]{64}", x["name"]) else x["name"]
 
 
-async def _stop(members: list[dict], log: Log) -> list[str]:
-    """Stop the app, databases last. Returns what was running."""
-    running = [c for c in members if c["state"] == "running"]
-    running.sort(key=servicegroups.is_support)
+async def _stop(members: list[dict], raw: list[dict], log: Log) -> list[str]:
+    """Stop the app, databases last, and after them what lends its network.
+    Returns what was running; it starts again in the opposite order."""
+    running, guests = [c for c in members if c["state"] == "running"], _guests(raw)
+    running.sort(key=lambda c: (c["id"] in guests, servicegroups.is_support(c)))
     names = [c["name"] for c in running]
     if names:
         store.write_json(STANDING, {"names": names[::-1], "time": time.time()})
@@ -435,16 +461,17 @@ def _setup_files(app: dict, raw: list[dict]) -> dict[str, bytes]:
 async def back_up(app: dict, log: Log, reason: str = "", only: list[str] | None = None) -> dict:
     """Make one backup of an app. `only`: these sources instead of the chosen ones."""
     s = settings()
-    root = _root(s)
-    sources = [dict(x) for x in app["sources"] if (x["key"] in only if only is not None else x["on"])]
+    root = await asyncio.to_thread(_root, s)        # a sleeping drive takes seconds to answer
+    sources = [dict(x) for x in app["sources"] if (x["key"] in only and not x["holds"] if only is not None else x["on"])]
     if not sources:
         raise ValueError(f"Nothing of {app['name']} is selected for the backup")
     need, st = sum(x["size"] or 0 for x in sources), os.statvfs(root.parent)
     if need > st.f_bavail * st.f_frsize:
         raise RuntimeError(f"Not enough space on the drive: {app['name']} has {_size(need)}, "
-                           f"{_size(st.f_bavail * st.f_frsize)} are free")
+                           f"{_size(st.f_bavail * st.f_frsize)} are free. Delete an older backup, or keep fewer.")
     ids = {c["id"] for c in app["containers"]}
-    raw = [c for c in await _raw() if c["Id"][:12] in ids]
+    everything = await _raw()
+    raw = [c for c in everything if c["Id"][:12] in ids]
     stamp = watch.local_now(watch.settings()).strftime("%Y-%m-%d %H-%M-%S")
     home = root / _folder_name(app["id"], app["name"])
     final, work = home / stamp, home / f"{stamp}.unfinished"
@@ -467,11 +494,12 @@ async def back_up(app: dict, log: Log, reason: str = "", only: list[str] | None 
                 labels[x["key"]] = {"labels": v.json().get("Labels") or {}, "driver": v.json().get("Driver", "local"),
                                     "options": v.json().get("Options") or {}}
         stopped = []
-        if _carries_others(app["containers"]):
-            log(f"{app['name']} keeps running during the copy: the way to the other apps leads through it")
+        needed = _needed_by_others(app["containers"], everything)
+        if needed:
+            log(f"{app['name']} keeps running during the copy: other apps are connected through it")
         try:
-            if not _carries_others(app["containers"]):
-                stopped = await _stop(app["containers"], log)
+            if not needed:
+                stopped = await _stop(app["containers"], everything, log)
             helper = await _helper(sources)
             try:
                 for n, x in enumerate(sources):
@@ -490,7 +518,7 @@ async def back_up(app: dict, log: Log, reason: str = "", only: list[str] | None 
         store.write_json(work / "manifest.json", manifest)
         work.rename(final)
     except BaseException as e:
-        shutil.rmtree(work, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, work, ignore_errors=True)
         if isinstance(e, OSError) and e.errno == 28:
             raise RuntimeError("The backup drive is full") from e
         raise
@@ -610,33 +638,45 @@ def _single(path: Path, name: str) -> bytes:
 async def restore(backup_id: str, log: Log) -> dict:
     """Bring an app back to the state of a backup. Its present state is backed up
     first; if anything goes wrong, that is put back."""
-    folder, m = _find(backup_id)
+    folder, m = await asyncio.to_thread(_find, backup_id)
     sources = m["sources"]
+    for x in sources:
+        place = x["name"]
+        if x["type"] == "volume":
+            r = await dockerapi.client().get(f"/volumes/{x['name']}")
+            place = r.json().get("Mountpoint", "") if r.status_code == 200 else ""
+        if _holds_backups(place, settings()["target"]):
+            raise ValueError(f"The backups themselves are in {_named(x)}, and a restore clears it first. "
+                             "Move the backups to another place, then restore.")
     log("Checking the backup …")
     for x in sources:
         await asyncio.to_thread(_check, folder / x["archive"], x)
 
     keys = {x["key"] for x in sources}
-    raw_ids = {c["Id"][:12] for c in await _raw()
+    raw = await _raw()
+    raw_ids = {c["Id"][:12] for c in raw
                if any(f"volume:{t.get('Name')}" in keys or f"folder:{t.get('Source')}" in keys for t in c.get("Mounts") or [])}
     now = next((a for a in await apps() if a["id"] == m["app"]), None)
     safety = None
     if now and any(x["key"] in keys for x in now["sources"]):
         log("Saving the present state first …")
         safety = await back_up(now, log, reason="before a restore", only=list(keys))
-    everyone = [c for c in await dockerapi.list_containers()
-                if c["id"] in raw_ids or (now and any(c["id"] == o["id"] for o in now["containers"]))]
+    ids = raw_ids | {c["id"] for c in (now["containers"] if now else [])}
+    guests = _guests(raw)
+    ids |= {g for i in ids for g in guests.get(i, ())}
+    ids.discard(recreate.own_id()[:12])             # sees the same folder, and has to stay for the rest
+    everyone = [c for c in await dockerapi.list_containers() if c["id"] in ids]
     stopped: list[str] = []
     try:
-        stopped = await _stop(everyone, log)
+        stopped = await _stop(everyone, raw, log)
         try:
             await _fill(folder, sources, log)
         except Exception as e:
             if not safety:
                 raise
             log(f"That did not work ({e}). Putting the present state back …")
-            before = next(b for b in listing() if b["time"] == safety["time"])
-            await _fill(_find(before["id"])[0], safety["sources"], log)
+            before = next(b for b in await asyncio.to_thread(listing) if b["time"] == safety["time"])
+            await _fill((await asyncio.to_thread(_find, before["id"]))[0], safety["sources"], log)
             raise RuntimeError(f"The restore did not work, {m['name']} is as it was before: {e}") from e
     finally:
         await _start(stopped, log)
@@ -685,7 +725,7 @@ async def run(only: str = "", log: Log = lambda line: None) -> str:
         chosen = [a for a in await apps() if (a["id"] == only if only else a["on"])]
         if only and not chosen:
             raise ValueError("This app does not exist any more")
-        _root(s)
+        await asyncio.to_thread(_root, s)
         for a in chosen:
             log(f"— {a['name']} —")
             try:
@@ -723,8 +763,8 @@ def start_job(app: dict | None = None) -> jobs.Job:
     return jobs.running(title) or jobs.start(title, "app-backup", work)
 
 
-def start_restore(backup_id: str) -> jobs.Job:
-    _, m = _find(backup_id)
+async def start_restore(backup_id: str) -> jobs.Job:
+    _, m = await asyncio.to_thread(_find, backup_id)
 
     async def work(job: jobs.Job) -> None:
         async with _lock:

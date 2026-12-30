@@ -200,7 +200,7 @@ function appBackupPage(body, a) {
 
 function sourceRow(a, x) {
   const made = /^[0-9a-f]{64}$/.test(x.name);           // a volume Docker made up a name for
-  const box = el("input", { type: "checkbox", role: "switch", "aria-label": `Save ${x.name}`, ...(x.on ? { checked: "" } : {}) });
+  const box = el("input", { type: "checkbox", role: "switch", "aria-label": `Save ${x.name}`, ...(x.on ? { checked: "" } : {}), ...(x.holds ? { disabled: "" } : {}) });
   box.addEventListener("change", async () => {
     x.on = box.checked;
     try { await postJson("/app-backups/choose", { app: a.id, source: x.key, take: x.on }); }

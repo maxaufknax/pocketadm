@@ -125,6 +125,8 @@ async def _npm(container: str, method: str, path: str, body=None, token: str | N
         error = (data or {}).get("error") or {}
         why = str(error.get("message") or f"it answered {status}")
         if int(status) in (401, 403) or "token" in why.lower():
+            if token and token == (config.settings.get("npm") or {}).get("token"):
+                npm_logout()        # it expired, or was withdrawn: the next look asks for the sign-in
             raise SignIn("Nginx Proxy Manager asks for a new sign-in")
         raise RuntimeError(f"Nginx Proxy Manager: {why[:400]}")
     return data
@@ -275,7 +277,10 @@ async def set_up(log: Log) -> None:
 
 async def target(container: str) -> dict:
     """What a domain can lead to in this container: its web port."""
-    info = await dockerapi.inspect_container(container)
+    try:
+        info = await dockerapi.inspect_container(container)
+    except httpx.HTTPStatusError as e:
+        raise ValueError("This container does not exist any more") from e
     listed = next((c for c in await dockerapi.list_containers() if c["name"] == info["Name"].lstrip("/")), None)
     if not listed:
         raise ValueError("This container does not exist any more")
@@ -393,6 +398,7 @@ async def suggestions() -> list[str]:
 async def publish(domain: str, container: str, port: int, log: Log) -> dict:
     domain = clean_domain(domain)
     async with _lock:
+        container = (await target(container))["container"]      # its name, also when an id came in
         if any(r["domain"] == domain for r in records()):
             raise ValueError(f"{domain} is already in use")
         p = await proxy()
@@ -439,9 +445,11 @@ async def remove(domain: str) -> None:
         if not record:
             raise ValueError("This address was not set up here")
         p = await proxy()
-        if p["kind"] != record["kind"]:
-            raise ValueError("The reverse proxy this address was set up with does not run")
-        await (_npm_remove if p["kind"] == "npm" else _caddy_remove)(p, record)
+        if p["kind"] == record["kind"]:
+            await (_npm_remove if p["kind"] == "npm" else _caddy_remove)(p, record)
+        elif any(("nginx-proxy-manager" if record["kind"] == "npm" else "caddy") in c["image"] for c in await dockerapi.list_containers()):
+            raise ValueError("The reverse proxy this address was set up with is stopped. Start it, or the address comes back with it.")
+        # a proxy that is gone took the address with it
         rest = [r for r in rows if r is not record]
         if record["network"] and not any(r["container"] == record["container"] for r in rest):
             await _leave(record["network"], record["container"])

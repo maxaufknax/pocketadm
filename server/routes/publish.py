@@ -15,7 +15,7 @@ async def state(container: str = ""):
                 "published": [], "target": {"container": container, "ports": [80], "port": 80, "domains": []}}
     try:
         target = await publish.target(container) if container else None
-    except (ValueError, KeyError) as e:
+    except ValueError as e:
         raise HTTPException(404, str(e))
     return {"proxy": await publish.proxy(), "bases": await publish.suggestions(), "published": publish.records(), "target": target}
 

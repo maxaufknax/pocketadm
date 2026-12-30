@@ -1690,6 +1690,8 @@ async def reports_config(body: ReportConfigBody):
 async def backup_export():
     """Download PocketADM's state (settings, keys, chats, memory, app compose
     files, audit log) as a tar.gz. Sensitive — contains keys and secrets."""
+    if config.DEMO:
+        raise HTTPException(403, "Demo mode — this instance is read-only")
     name, data = await asyncio.to_thread(backups.export_archive)
     audit.record("backup_export", detail=f"{len(data)} bytes")
     return StreamingResponse(iter([data]), media_type="application/gzip",

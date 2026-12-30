@@ -68,6 +68,49 @@ def test_data_is_included_and_the_servers_own_parts_are_not(monkeypatch):
     assert {x["key"] for x in appbackup._sources(raw, "wiki", chosen) if x["on"]} == {"folder:/srv/wiki", "folder:/srv/music"}
 
 
+def test_a_folder_with_the_backups_in_it_is_never_copied(drive):
+    around = {"key": f"folder:{drive.parent}", "on": False, "holds": True}
+    chosen = {**appbackup.settings(), "take": [f"files|{around['key']}"]}
+    found = appbackup._sources([container(bind(str(drive.parent)), bind(str(drive.parent) + "-other"))], "files", chosen)
+    assert {k: next(x for x in found if x["key"] == around["key"])[k] for k in around} == around
+    assert [x["on"] for x in found if x["key"] != around["key"]] == [True]
+
+
+@run
+async def test_a_restore_does_not_clear_the_backups(drive, monkeypatch):
+    folder = backup(drive)
+    m = json.loads((folder / "manifest.json").read_text())
+    m["sources"][0].update(key=f"folder:{drive}", type="folder", name=str(drive))
+    (folder / "manifest.json").write_text(json.dumps(m))
+    with pytest.raises(ValueError, match="backups themselves"):
+        await appbackup.restore(appbackup._id(folder), lambda line: None)
+
+
+def test_a_network_others_use_stays_up():
+    def one(n, mode="bridge", state="running"):
+        return {"Id": str(n) * 64, "State": state, "HostConfig": {"NetworkMode": mode}}
+    vpn, app = {"id": "1" * 12, "ports": []}, {"id": "2" * 12, "ports": []}
+    raw = [one(1), one(2, "container:" + "1" * 64)]
+    assert appbackup._needed_by_others([vpn], raw)
+    assert not appbackup._needed_by_others([vpn, app], raw) and not appbackup._needed_by_others([app], raw)
+    assert not appbackup._needed_by_others([vpn], [one(1), one(2, "container:" + "1" * 64, "exited")])
+    assert appbackup._needed_by_others([{"id": "3" * 12, "ports": [{"public": 443}]}], raw)
+
+
+@run
+async def test_what_lends_its_network_stops_last_and_starts_first(drive, monkeypatch):
+    calls = []
+
+    async def call(method, path, what, ok=(), **kwargs):
+        calls.append(path.removeprefix("/containers/"))
+    monkeypatch.setattr(appbackup, "_call", call)
+    members = [{"id": c * 12, "name": n, "state": "running", "role": r} for c, n, r in
+               (("1", "vpn", "App"), ("2", "loader", "App"), ("3", "db", "Database"))]
+    raw = [{"Id": "2" * 64, "State": "running", "HostConfig": {"NetworkMode": "container:" + "1" * 64}}]
+    await appbackup._start(await appbackup._stop(members, raw, lambda line: None), lambda line: None)
+    assert calls == ["loader/stop", "db/stop", "vpn/stop", "vpn/start", "db/start", "loader/start"]
+
+
 def test_an_unplugged_drive_is_noticed(drive):
     assert appbackup._root(appbackup.settings()) == drive / appbackup.FOLDER
     files.storage()["filesystems"].pop()                # its folder is still there, on the system disk
@@ -186,10 +229,10 @@ async def test_a_container_that_does_not_stop_leaves_the_others_running(drive, m
         if path == "/containers/db/stop":
             raise RuntimeError("db did not stop")
     monkeypatch.setattr(appbackup, "_call", call)
-    members = [{"name": "db", "state": "running", "role": "Database"}, {"name": "wiki", "state": "running", "role": "App"},
-               {"name": "old", "state": "exited", "role": "App"}]
+    members = [{"id": "d", "name": "db", "state": "running", "role": "Database"}, {"id": "w", "name": "wiki", "state": "running", "role": "App"},
+               {"id": "o", "name": "old", "state": "exited", "role": "App"}]
     with pytest.raises(RuntimeError):
-        await appbackup._stop(members, lambda line: None)
+        await appbackup._stop(members, [], lambda line: None)
     assert calls == ["wiki/stop", "db/stop", "db/start", "wiki/start"]
 
 
