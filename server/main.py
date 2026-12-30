@@ -1,10 +1,10 @@
 """Helmsman — self-hosted server command center. FastAPI app assembly."""
 import asyncio
+import ipaddress
 import json
-import os
 from urllib.parse import urlencode
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -13,16 +13,19 @@ from pydantic import BaseModel
 from . import (agents, ai, appstore, audit, auth, backups, bootstrap, chats,
                clis, config, demodata, dockerapi, engines, hostuser, integrations, jobs,
                localai, metrics, oidc, pairing, permissions, reports, servermap,
-               servicegroups, sessions, skills, snapshots, sysinfo, terminal, termsessions,
-               tls, updates)
-from . import (accounts, activity, alerts, channel, files, gameservers, inventory, memory, push,
-               signin, suggestions, uploads, watch)
+               servicegroups, sessions, skills, snapshots, sysinfo, tasks, terminal,
+               termsessions, tls, updates)
+from . import (accounts, activity, alerts, channel, gameservers, inventory, memory, push,
+               signin, suggestions, trash, uploads, watch)
+from .routes import files as file_routes
 
 app = FastAPI(title="Helmsman", docs_url=None, redoc_url=None)
 auth.bootstrap_password()
 auth.install_log_redaction()
 
 authed = Depends(auth.require_auth)
+for _routes in (file_routes,):
+    app.include_router(_routes.router)
 
 # Demo instances are a public read-only playground: every mutation is blocked.
 # A WebSocket ticket changes nothing — without it the demo's chat and terminal
@@ -87,14 +90,12 @@ async def _startup():
         agents.start_scheduler()
         watch.start()
         gameservers.start()
-        asyncio.ensure_future(appstore.remote_refresher())
-        asyncio.ensure_future(localai.reconnect_on_startup())
+        tasks.every(3600, trash.purge, "emptying the trash")
+        tasks.spawn(appstore.remote_refresher())
+        tasks.spawn(localai.reconnect_on_startup())
 
 
 # ------------------------------------------------------------------ auth
-
-import ipaddress
-
 
 def _is_private_host(host: str) -> bool:
     """True if `host` is a loopback / LAN / mDNS name — i.e. NOT internet-facing.
@@ -238,7 +239,9 @@ FEATURES = ["services", "container_live", "activity", "storage", "files_v2", "wa
             "watch_channel", "push", "files_manage", "chat_presence", "update_explain_v2",
             # 0.26: notes instead of one memory text, the server inventory with
             # systemd units, suggestions from the server's state, Vibe models
-            "notes", "inventory", "units", "suggestions", "vibe_models", "chat_attachments"]
+            "notes", "inventory", "units", "suggestions", "vibe_models", "chat_attachments",
+            # 0.27: deleting files goes through a trash
+            "trash"]
 
 
 @app.get("/api/me", dependencies=[authed])
@@ -582,289 +585,6 @@ def alerts_token():
 @app.post("/api/alerts/token/rotate", dependencies=[authed])
 def alerts_token_rotate():
     return {"token": alerts.rotate()}
-
-
-# ---------------------------------------------------------- fs browser
-# Browse, preview, download, measure — and manage, with the guardrails in
-# files.py (system folders, credentials, versions for an undo).
-
-
-@app.get("/api/fs/start", dependencies=[authed])
-async def fs_start():
-    """Where the file browser opens: "/" when PocketADM sees the whole server."""
-    return await asyncio.to_thread(files.start)
-
-
-def _fs_error(e: Exception) -> HTTPException:
-    if isinstance(e, PermissionError):
-        return HTTPException(403, str(e) or "permission denied")
-    if isinstance(e, FileNotFoundError):
-        return HTTPException(404, str(e) or "not found")
-    if isinstance(e, FileExistsError):
-        return HTTPException(409, str(e) or "already exists")
-    if isinstance(e, files.Conflict):
-        return HTTPException(409, str(e))
-    if isinstance(e, ValueError):
-        return HTTPException(400, str(e))
-    if isinstance(e, OSError):
-        return HTTPException(500, e.strerror or str(e))
-    return HTTPException(500, str(e))
-
-
-class FsWriteBody(BaseModel):
-    path: str
-    content: str
-    expected_modified: float | None = None
-    create: bool = False
-
-
-@app.post("/api/fs/write", dependencies=[authed])
-async def fs_write(body: FsWriteBody):
-    """Save a text file (or create one with create=true). The previous version
-    is kept: POST /api/fs/restore with the returned `version` undoes the save."""
-    try:
-        result = await asyncio.to_thread(files.write_text, body.path, body.content,
-                                         body.expected_modified, body.create)
-    except Exception as e:  # noqa: BLE001 — mapped to a status code
-        raise _fs_error(e)
-    audit.record("file_create" if body.create else "file_edit", target=result["display"],
-                 detail=f"{result['size']} bytes")
-    return result
-
-
-class FsRestoreBody(BaseModel):
-    version: str
-
-
-@app.post("/api/fs/restore", dependencies=[authed])
-async def fs_restore(body: FsRestoreBody):
-    try:
-        result = await asyncio.to_thread(files.restore_version, body.version)
-    except Exception as e:  # noqa: BLE001
-        raise _fs_error(e)
-    audit.record("file_restore", target=result["display"])
-    return result
-
-
-class FsMkdirBody(BaseModel):
-    path: str
-    name: str
-
-
-@app.post("/api/fs/mkdir", dependencies=[authed])
-async def fs_mkdir(body: FsMkdirBody):
-    try:
-        result = await asyncio.to_thread(files.make_dir, body.path, body.name)
-    except Exception as e:  # noqa: BLE001
-        raise _fs_error(e)
-    audit.record("file_mkdir", target=result["display"])
-    return result
-
-
-@app.post("/api/fs/upload", dependencies=[authed])
-async def fs_upload(request: Request, path: str, name: str, overwrite: bool = False):
-    """The request body is the file itself (any type, streamed to disk)."""
-    import queue
-    import threading
-    chunks: "queue.Queue[bytes | None]" = queue.Queue(maxsize=64)
-
-    def feed():
-        while True:
-            item = chunks.get()
-            if item is None:
-                return
-            yield item
-
-    holder: dict = {}
-
-    def worker():
-        try:
-            holder["result"] = files.save_upload(path, name, feed(), overwrite)
-        except BaseException as e:  # noqa: BLE001
-            holder["error"] = e
-            while chunks.get() is not None:      # drain so the reader never blocks
-                pass
-
-    thread = threading.Thread(target=worker, daemon=True)
-    thread.start()
-    try:
-        async for chunk in request.stream():
-            if chunk:
-                await asyncio.to_thread(chunks.put, chunk)
-    finally:
-        await asyncio.to_thread(chunks.put, None)
-        await asyncio.to_thread(thread.join)
-    if "error" in holder:
-        raise _fs_error(holder["error"])
-    result = holder["result"]
-    audit.record("file_upload", target=result["display"], detail=f"{result['size']} bytes")
-    return result
-
-
-class FsRenameBody(BaseModel):
-    path: str
-    name: str
-
-
-@app.post("/api/fs/rename", dependencies=[authed])
-async def fs_rename(body: FsRenameBody):
-    try:
-        result = await asyncio.to_thread(files.rename, body.path, body.name)
-    except Exception as e:  # noqa: BLE001
-        raise _fs_error(e)
-    audit.record("file_rename", target=files.display(body.path), detail=f"→ {body.name}")
-    return result
-
-
-class FsMoveBody(BaseModel):
-    paths: list[str]
-    dest: str
-    action: str = "move"            # "move" | "copy"
-    overwrite: bool = False
-
-
-@app.post("/api/fs/move", dependencies=[authed])
-async def fs_move(body: FsMoveBody):
-    if not body.paths:
-        raise HTTPException(400, "nothing to move")
-    try:
-        result = await asyncio.to_thread(files.move, body.paths, body.dest,
-                                         body.action == "copy", body.overwrite)
-    except Exception as e:  # noqa: BLE001
-        raise _fs_error(e)
-    audit.record("file_copy" if body.action == "copy" else "file_move", target=files.display(body.dest),
-                 detail=", ".join(result["done"])[:300])
-    return result
-
-
-class FsPathsBody(BaseModel):
-    paths: list[str]
-
-
-@app.post("/api/fs/delete", dependencies=[authed])
-async def fs_delete(body: FsPathsBody):
-    if not body.paths:
-        raise HTTPException(400, "nothing to delete")
-    try:
-        result = await asyncio.to_thread(files.delete, body.paths)
-    except Exception as e:  # noqa: BLE001
-        raise _fs_error(e)
-    audit.record("file_delete", target=", ".join(result["removed"])[:300])
-    return result
-
-
-class FsChmodBody(BaseModel):
-    path: str
-    mode: str
-    recursive: bool = False
-
-
-@app.post("/api/fs/chmod", dependencies=[authed])
-async def fs_chmod(body: FsChmodBody):
-    try:
-        result = await asyncio.to_thread(files.chmod, body.path, body.mode, body.recursive)
-    except Exception as e:  # noqa: BLE001
-        raise _fs_error(e)
-    audit.record("file_chmod", target=result["display"], detail=body.mode)
-    return result
-
-
-class FsPathBody(BaseModel):
-    path: str
-
-
-@app.post("/api/fs/extract", dependencies=[authed])
-async def fs_extract(body: FsPathBody):
-    try:
-        result = await asyncio.to_thread(files.extract, body.path)
-    except Exception as e:  # noqa: BLE001
-        raise _fs_error(e)
-    audit.record("file_extract", target=result["display"])
-    return result
-
-
-@app.get("/api/fs/archive", dependencies=[authed])
-async def fs_archive(path: str):
-    """A folder as a zip file, to save or share on the phone."""
-    from starlette.background import BackgroundTask
-    try:
-        out = await asyncio.to_thread(files.make_archive, path)
-    except Exception as e:  # noqa: BLE001
-        raise _fs_error(e)
-    audit.record("file_download", target=files.display(files.resolve(path)), detail="folder as zip")
-
-    def cleanup():
-        import shutil
-        shutil.rmtree(os.path.dirname(out), ignore_errors=True)
-
-    return FileResponse(out, filename=os.path.basename(out), media_type="application/zip",
-                        content_disposition_type="attachment", background=BackgroundTask(cleanup))
-
-@app.get("/api/fs", dependencies=[authed])
-async def fs_list(path: str = "", want_files: int = Query(0, alias="files"), hidden: int = 0):
-    """Directory browser over the configured workspaces (by default the whole
-    host). ?files=1 also returns file entries, ?hidden=1 includes dotfiles."""
-    try:
-        return await asyncio.to_thread(files.listing, path, bool(want_files), bool(hidden))
-    except PermissionError as e:
-        raise HTTPException(403, str(e) or "permission denied")
-    except FileNotFoundError as e:
-        raise HTTPException(404, str(e))
-
-
-@app.get("/api/fs/read", dependencies=[authed])
-async def fs_read(path: str):
-    """Preview a text file inside the allowed roots (size-capped)."""
-    try:
-        return await asyncio.to_thread(files.read_text, path)
-    except PermissionError as e:
-        raise HTTPException(403, str(e) or "permission denied")
-    except (FileNotFoundError, OSError):
-        raise HTTPException(404, "not readable")
-
-
-@app.get("/api/fs/raw", dependencies=[authed])
-async def fs_raw(path: str, download: bool = False):
-    """The file itself, for a preview (images, PDFs, video) or to save it on
-    the phone. Range requests work, so large media can be scrubbed."""
-    try:
-        resolved = await asyncio.to_thread(files.raw_path, path)
-    except PermissionError as e:
-        raise HTTPException(403, str(e) or "permission denied")
-    except FileNotFoundError:
-        raise HTTPException(404, "not a file")
-    audit.record("file_download", target=files.display(resolved),
-                 detail="download" if download else "preview")
-    return FileResponse(resolved, filename=os.path.basename(resolved),
-                        content_disposition_type="attachment" if download else "inline")
-
-
-@app.get("/api/fs/usage", dependencies=[authed])
-async def fs_usage(path: str):
-    """What fills a folder: the size of everything directly inside it."""
-    try:
-        return await files.usage(path)
-    except PermissionError as e:
-        raise HTTPException(403, str(e) or "permission denied")
-
-
-@app.get("/api/fs/search", dependencies=[authed])
-async def fs_search(path: str, q: str):
-    try:
-        return await asyncio.to_thread(files.search, path, q)
-    except PermissionError as e:
-        raise HTTPException(403, str(e) or "permission denied")
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.get("/api/storage", dependencies=[authed])
-async def storage():
-    """The server's drives — system disk, data disks, USB drives, network
-    shares — with how full each one is."""
-    if config.DEMO:
-        return demodata.storage()
-    return await asyncio.to_thread(files.storage)
 
 
 # ----------------------------------------------------- SSH bootstrap (fleet)
@@ -1729,7 +1449,7 @@ async def watch_run(body: WatchRunBody):
     route = config.get_ai_route("watch")
     if not route.get("provider") or not accounts.usable(route["provider"]):
         raise HTTPException(400, "Connect an AI for the watch first (More → AI accounts).")
-    asyncio.ensure_future(watch.run(body.kind))
+    tasks.spawn(watch.run(body.kind))
     audit.record("watch_run", detail=body.kind)
     return {"started": True}
 
@@ -1803,7 +1523,7 @@ async def watch_chat(body: ChannelChatBody):
     if not text:
         raise HTTPException(400, "empty message")
     msg = channel.add("user", text[:2000], kind="chat")
-    asyncio.ensure_future(watch.answer())
+    tasks.spawn(watch.answer())
     return {"message": msg, "replying": True}
 
 
@@ -1948,7 +1668,7 @@ async def loop_run(loop_id: str):
     loop = next((lp for lp in agents.get_loops() if lp["id"] == loop_id), None)
     if not loop:
         raise HTTPException(404, "no such loop")
-    asyncio.ensure_future(agents.run_loop(loop, trigger="manual"))
+    tasks.spawn(agents.run_loop(loop, trigger="manual"))
     return {"started": True}
 
 
