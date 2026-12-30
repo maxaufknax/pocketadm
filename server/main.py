@@ -13,14 +13,14 @@ from . import (agents, ai, appstore, audit, auth, backups, bootstrap, chats,
                servicegroups, sessions, skills, snapshots, sysinfo, tasks, terminal,
                termsessions, updates)
 from . import (accounts, activity, alerts, channel, gameservers, inventory, memory, signin, suggestions, trash, uploads, watch, webfiles)
-from .routes import access, files as file_routes, home as home_routes
+from .routes import access, apps as app_routes, files as file_routes, home as home_routes
 
 app = FastAPI(title="Helmsman", docs_url=None, redoc_url=None)
 auth.bootstrap_password()
 auth.install_log_redaction()
 
 authed = Depends(auth.require_auth)
-for _routes in (access, file_routes, home_routes):
+for _routes in (access, app_routes, file_routes, home_routes):
     app.include_router(_routes.router)
 app.include_router(file_routes.link_router)
 
@@ -604,57 +604,6 @@ async def snapshot_delete(snap_id: str):
         raise HTTPException(404, "no such snapshot")
     audit.record("snapshot_delete", target=snap_id)
     return {"ok": True}
-
-
-# ------------------------------------------------------------- appstore
-
-@app.get("/api/apps", dependencies=[authed])
-async def apps():
-    return {"catalog": appstore.catalog(), "installed": await appstore.installed(),
-            "catalog_info": appstore.catalog_info()}
-
-
-@app.post("/api/apps/catalog/refresh", dependencies=[authed])
-async def apps_catalog_refresh():
-    return await appstore.refresh_remote(force=True)
-
-
-class CatalogUrlBody(BaseModel):
-    url: str
-
-
-@app.post("/api/apps/catalog/url", dependencies=[authed])
-async def apps_catalog_url(body: CatalogUrlBody):
-    config.set_catalog_url(body.url)
-    info = await appstore.refresh_remote(force=True)
-    audit.record("catalog_url", detail=body.url[:120])
-    return info
-
-
-class InstallBody(BaseModel):
-    values: dict[str, str] = {}
-
-
-@app.post("/api/apps/{app_id}/install", dependencies=[authed])
-async def install_app(app_id: str, body: InstallBody):
-    try:
-        out = await appstore.install(app_id, body.values)
-        audit.record("app_install", target=app_id)
-        return {"output": out}
-    except (ValueError, RuntimeError) as e:
-        audit.record("app_install", target=app_id, status="error", detail=str(e)[:200])
-        raise HTTPException(400, str(e))
-
-
-@app.post("/api/apps/{app_id}/uninstall", dependencies=[authed])
-async def uninstall_app(app_id: str, remove_data: bool = False):
-    try:
-        out = await appstore.uninstall(app_id, remove_data)
-        audit.record("app_uninstall", target=app_id,
-                     detail="with data" if remove_data else "")
-        return {"output": out}
-    except (ValueError, RuntimeError) as e:
-        raise HTTPException(400, str(e))
 
 
 # ------------------------------------------------------------- ai / settings

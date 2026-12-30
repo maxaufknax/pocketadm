@@ -155,8 +155,9 @@ def _assistant() -> list[dict]:
     return out
 
 
-def _web_port(group: dict) -> int:
-    for c in sorted(group["containers"], key=lambda c: c["id"] != group.get("primary")):
+def web_port(containers: list[dict], primary: str | None = None) -> int:
+    """The port other devices reach the app's page at, 0 when there is none."""
+    for c in sorted(containers, key=lambda c: c["id"] != primary):
         if (c.get("service") or {}).get("category") in SUPPORT or c.get("role") in ("Database", "Cache"):
             continue
         for p in sorted(c.get("ports") or [], key=lambda p: p["public"]):
@@ -166,26 +167,31 @@ def _web_port(group: dict) -> int:
     return 0
 
 
+def web_address(names: set[str], found: list[dict]) -> dict:
+    """The proxy's domain for any of these containers: encrypted first, then short."""
+    mine = [d for d in found if d.get("enabled") and not d.get("redirect") and d.get("service") in names
+            and "*" not in d["domain"]]
+    best = min(mine, key=lambda d: (not d.get("tls"), len(d["domain"])), default=None)
+    return {"domain": best["domain"], "url": ("https://" if best.get("tls") else "http://") + best["domain"]} \
+        if best else {"domain": "", "url": ""}
+
+
 def tiles(groups: list[dict], found: list[dict]) -> list[dict]:
     """Every app with a page of its own, with the address to open it: its domain,
     otherwise the port it publishes."""
     hidden = set(config.settings.get("home_hidden") or [])
     out = []
     for g in groups:
-        names = {c["name"] for c in g["containers"]}
-        mine = [d for d in found if d.get("enabled") and not d.get("redirect") and d.get("service") in names
-                and "*" not in d["domain"]]
-        mine.sort(key=lambda d: (not d.get("tls"), len(d["domain"])))
-        port = _web_port(g)
-        if not mine and not port:
+        address = web_address({c["name"] for c in g["containers"]}, found)
+        port = web_port(g["containers"], g.get("primary"))
+        if not address["url"] and not port:
             continue
         primary = next((c for c in g["containers"] if c["id"] == g.get("primary")), g["containers"][0])
         if primary.get("mounts_docker_sock") and "pocketadm" in g["id"] or g["id"] in ("helmsman", "pocketadm"):
             continue                                    # this is where you already are
         out.append({"id": g["id"], "name": g["name"], "icon": g.get("icon", ""), "category": g.get("category", ""),
                     "icon_names": g.get("icon_names", []), "state": g.get("state", ""), "running": g["running"], "total": g["total"],
-                    "url": (("https://" if mine[0].get("tls") else "http://") + mine[0]["domain"]) if mine else "",
-                    "domain": mine[0]["domain"] if mine else "", "port": port, "hidden": g["id"] in hidden})
+                    **address, "port": port, "hidden": g["id"] in hidden})
     return sorted(out, key=lambda t: t["name"].lower())
 
 

@@ -6,12 +6,14 @@ compose project 'helmsman-<id>', so Helmsman can cleanly manage its lifecycle.
 import asyncio
 import json
 import re
+import secrets
+import shutil
 import time
 from pathlib import Path
 
 import httpx
 
-from . import config, dockerapi, store
+from . import config, dockerapi, home, hostnet, store
 
 CATALOG_FILE = Path(__file__).parent / "catalog.json"
 APPS_DIR = config.DATA_DIR / "apps"
@@ -100,6 +102,80 @@ def get_app(app_id: str) -> dict | None:
     return next((a for a in catalog() if a["id"] == app_id), None)
 
 
+# --------------------------------------------------------------- installing
+
+SECRET = re.compile(r"PASSWORD|SECRET|TOKEN", re.I)
+STEADY = 6                  # seconds an app without a health check has to stay up
+SETTLE = 90                 # how long a health check may take before we stop watching
+_busy: set[str] = set()     # apps being installed or removed right now
+
+
+class PortTaken(ValueError):
+    """Another program already uses the port; `free` is one that is not used."""
+
+    def __init__(self, key: str, port: int, by: str, free: int):
+        super().__init__(f"Port {port} is already used by {by or 'another program'}. Port {free} is free.")
+        self.key, self.free = key, free
+
+
+def _dir(app_id: str) -> Path:
+    if not re.fullmatch(r"[a-z0-9-]{1,40}", app_id):
+        raise ValueError(f"Unknown app: {app_id}")
+    return APPS_DIR / app_id
+
+
+def saved_values(app_id: str) -> dict:
+    """What was entered at an earlier install. An app's database keeps its old
+    password, so installing it again needs the same one."""
+    kept = store.read_json(_dir(app_id) / "values.json", None)
+    if kept is not None:
+        return kept
+    # installed before the values were kept: read them back out of its file
+    compose, app = _dir(app_id) / "docker-compose.yml", get_app(app_id)
+    return _values_in(compose.read_text(), app["compose"]) if app and compose.exists() else {}
+
+
+def _values_in(text: str, template: str) -> dict:
+    found: dict[str, str] = {}
+    for line in template.splitlines():
+        parts = re.split(r"\{\{(\w+)\}\}", line)
+        keys = parts[1::2]
+        if not keys or len(set(keys)) != len(keys):
+            continue
+        pattern = "".join(f"(?P<{p}>.+?)" if i % 2 else re.escape(p) for i, p in enumerate(parts))
+        m = re.search(f"^{pattern}$", text, re.M)
+        if m:
+            found = {**m.groupdict(), **found}
+    return found
+
+
+def is_installed(app_id: str) -> bool:
+    return (_dir(app_id) / "docker-compose.yml").exists()
+
+
+def offer() -> list[dict]:
+    """The catalog as the install dialog needs it: the values of an earlier
+    install, a password nobody else has, and a port that is free."""
+    taken = hostnet.listening()
+    out = []
+    for app in catalog():
+        installed_, old = is_installed(app["id"]), saved_values(app["id"])
+        fields = []
+        for f in app.get("fields", []):
+            f = {**f, "secret": bool(SECRET.search(f["key"]))}
+            default = str(f.get("default", ""))
+            if old.get(f["key"]):
+                default = old[f["key"]]
+            elif f["secret"]:
+                default = secrets.token_hex(12)
+            elif f["key"].endswith("PORT") and default.isdigit():
+                default = str(hostnet.free_port(int(default), taken))
+            fields.append({**f, "default": default})
+        out.append({**app, "fields": fields, "access": old.get("ACCESS", ""),
+                    "kept_data": bool(old) and not installed_})
+    return out
+
+
 def _validate_value(key: str, value: str) -> str:
     value = value.strip()
     if not value:
@@ -107,47 +183,244 @@ def _validate_value(key: str, value: str) -> str:
     # No newlines/quotes — values are substituted into YAML
     if re.search(r"[\n\r\"'`$]", value):
         raise ValueError(f"{key} contains invalid characters")
-    if key.endswith("PORT") and not value.isdigit():
-        raise ValueError(f"{key} must be a number")
+    if key.endswith("PORT") and not (value.isdigit() and 0 < int(value) < 65536):
+        raise ValueError(f"{key} must be a number between 1 and 65535")
     return value
 
 
-async def _compose(app_id: str, *args: str, timeout: int = 600) -> str:
-    app_dir = APPS_DIR / app_id
+def render(app: dict, values: dict[str, str], access: str = "", kept: dict | None = None) -> tuple[str, dict]:
+    """The compose file for these values. `access`: "network" lets other devices
+    open the app's port, "server" keeps it to the server itself (a reverse proxy
+    in front, or a domain through PocketADM)."""
+    text, used, kept = app["compose"], {}, kept or {}
+    access = access or kept.get("ACCESS", "")
+    if access in ("network", "server"):
+        bind = "0.0.0.0" if access == "network" else "127.0.0.1"
+        text = re.sub(r'(- "?)(?:[\d.]+:)?\{\{PORT\}\}:', rf"\g<1>{bind}:{{{{PORT}}}}:", text)
+        used["ACCESS"] = access
+    for field in app.get("fields", []):
+        key, default = field["key"], str(field.get("default", ""))
+        used[key] = _validate_value(key, str(values.get(key, kept.get(key, default))))
+        if SECRET.search(key) and used[key] == default and kept.get(key) != default:
+            raise ValueError(f"{field.get('label', key)}: this one is printed in the public app list. "
+                             "Please choose your own.")
+        text = text.replace("{{" + key + "}}", used[key])
+    return text, used
+
+
+async def _check_ports(app_id: str, app: dict, used: dict) -> None:
+    project = f"helmsman-{app_id}"
+    owner = {p["public"]: c for c in await dockerapi.list_containers(all_=True)
+             if c["state"] == "running" for p in c["ports"]}
+    taken = hostnet.listening() | set(owner)
+    for f in app.get("fields", []):
+        if not f["key"].endswith("PORT"):
+            continue
+        port = int(used[f["key"]])
+        c = owner.get(port)
+        if port in taken and not (c and c["compose_project"] == project):
+            raise PortTaken(f["key"], port, c["name"] if c else "", hostnet.free_port(port + 1, taken))
+
+
+# what compose prints for every layer of an image, many times a second
+_CHATTER = re.compile(r"\b(Downloading|Extracting|Waiting|Verifying Checksum|Pulling fs layer|"
+                      r"Download complete|Pull complete|Already exists)\b")
+
+
+async def _compose(app_id: str, *args: str, timeout: int = 600, log=None) -> str:
+    """Run `docker compose` for an app; `log` gets the output while it runs."""
     proc = await asyncio.create_subprocess_exec(
-        "docker", "compose", "-p", f"helmsman-{app_id}", *args,
-        cwd=app_dir, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-    text = out.decode("utf-8", "replace")[-4000:]
+        "docker", "compose", "--progress", "plain", "-p", f"helmsman-{app_id}", *args,
+        cwd=_dir(app_id), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        limit=1 << 20)
+    lines: list[str] = []
+
+    async def read() -> None:
+        while raw := await proc.stdout.readline():
+            line = raw.decode("utf-8", "replace").strip()
+            if line:
+                lines.append(line)
+                del lines[:-200]
+                if log and not _CHATTER.search(line) and line not in lines[-6:-1]:
+                    log("  " + line[:300])
+        await proc.wait()
+
+    try:
+        await asyncio.wait_for(read(), timeout)
+    except BaseException:       # too slow, or PocketADM is stopping
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        raise
+    text = "\n".join(lines)[-4000:]
     if proc.returncode != 0:
-        raise RuntimeError(text)
+        raise RuntimeError(_plain(text))
     return text
 
 
-async def install(app_id: str, values: dict[str, str]) -> str:
+def _plain(text: str) -> str:
+    """The sentence that matters out of what compose printed."""
+    m = re.search(r"Bind for \S*?:(\d+) failed|listen tcp\S* \S*?:(\d+): bind: address already in use", text)
+    if m:
+        return f"Port {m.group(1) or m.group(2)} is already used by another program."
+    for hint, plain in {
+        "no matching manifest": "This app is not available for this server's processor.",
+        "toomanyrequests": "Docker Hub refuses more downloads right now (its rate limit). Try again in a few hours.",
+        "no space left on device": "The disk is full.",
+    }.items():
+        if hint in text:
+            return plain
+    return text
+
+
+async def _members(app_id: str) -> list[dict]:
+    return [c for c in await dockerapi.list_containers(all_=True) if c["compose_project"] == f"helmsman-{app_id}"]
+
+
+async def _settles(app_id: str, log) -> None:
+    """Wait until every container of the app runs steadily (or is healthy).
+    Raises, with the app's own last words in the log, when one does not."""
+    began, steady_since, told = time.monotonic(), None, False
+    while True:
+        members = await _members(app_id)
+        crashed = next((c for c in members if c["state"] in ("restarting", "dead") or
+                        (c["state"] == "exited" and not c["status"].startswith("Exited (0)"))), None)
+        if crashed:
+            words = await dockerapi.container_logs(crashed["id"], tail=15)
+            for line in words.splitlines()[-15:]:
+                log("  " + re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line)[:300])
+            raise RuntimeError(f"{crashed['name']} does not stay up. Its last lines are above.")
+        starting = any(c["health"] == "starting" for c in members)
+        if members and not starting and all(c["state"] in ("running", "exited") for c in members):
+            steady_since = steady_since or time.monotonic()
+            if time.monotonic() - steady_since >= STEADY:
+                for c in members:
+                    if c["health"] == "unhealthy":
+                        log(f"{c['name']} runs, but reports a problem. Its log may tell why.")
+                return
+        else:
+            steady_since = None
+        if time.monotonic() - began > SETTLE:
+            log("The app is still starting. The first time can take a few more minutes.")
+            return
+        if starting and not told:
+            told = True
+            log("Waiting for the app to report that it is ready …")
+        await asyncio.sleep(1)
+
+
+async def volumes(app_id: str) -> list[str]:
+    """The Docker volumes that hold this app's data, also after an uninstall."""
+    r = await dockerapi.client().get("/volumes", params={
+        "filters": json.dumps({"label": [f"com.docker.compose.project=helmsman-{app_id}"]})})
+    r.raise_for_status()
+    return sorted(v["Name"] for v in r.json().get("Volumes") or [])
+
+
+async def precheck(app_id: str, values: dict[str, str], access: str = "") -> dict:
+    """The app, if these values can be installed; raises with the reason if not."""
     app = get_app(app_id)
     if not app:
         raise ValueError(f"Unknown app: {app_id}")
-    compose_text = app["compose"]
-    for field in app.get("fields", []):
-        val = _validate_value(field["key"], str(values.get(field["key"], field["default"])))
-        compose_text = compose_text.replace("{{" + field["key"] + "}}", val)
-    app_dir = APPS_DIR / app_id
-    app_dir.mkdir(parents=True, exist_ok=True)
-    (app_dir / "docker-compose.yml").write_text(compose_text)
-    return await _compose(app_id, "up", "-d", "--pull", "always")
+    await _check_ports(app_id, app, render(app, values, access, saved_values(app_id))[1])
+    return app
+
+
+async def install(app_id: str, values: dict[str, str], access: str = "", log=None) -> str:
+    """Install an app, or change the settings of an installed one. When it does
+    not start, everything is as it was before."""
+    app = await precheck(app_id, values, access)
+    if app_id in _busy:
+        raise ValueError(f"{app['name']} is already being installed or removed")
+    _busy.add(app_id)
+    try:
+        text, used = render(app, values, access, saved_values(app_id))
+        return await _install(app_id, app, text, used, log or (lambda line: None))
+    finally:
+        _busy.discard(app_id)
+
+
+async def _install(app_id: str, app: dict, text: str, used: dict, log) -> str:
+    folder = _dir(app_id)
+    fresh_folder = not folder.exists()
+    folder.mkdir(parents=True, exist_ok=True)
+    compose, values_file, coming = folder / "docker-compose.yml", folder / "values.json", folder / "next.yml"
+    before = {f: f.read_text() if f.exists() else None for f in (compose, values_file)}
+    had_data = await volumes(app_id)
+
+    # download first: until that worked, nothing that runs is touched
+    store.write_atomic(coming, text)
+    try:
+        log(f"Downloading {app['name']} …")
+        await _compose(app_id, "-f", coming.name, "pull", log=log, timeout=1800)
+    except Exception as e:
+        coming.unlink(missing_ok=True)
+        if fresh_folder:
+            folder.rmdir()
+        if isinstance(e, asyncio.TimeoutError):
+            raise RuntimeError("The download took too long. Is the internet connection slow right now?") from e
+        raise
+
+    try:
+        coming.replace(compose)
+        store.write_json(values_file, used)
+        log("Starting …")
+        out = await _compose(app_id, "up", "-d", log=log)
+        await _settles(app_id, log)
+        return out
+    except Exception as e:
+        log("Putting everything back as it was …" if before[compose] else "Cleaning up …")
+        try:
+            await _undo(app_id, before, had_data)
+        except Exception as again:  # noqa: BLE001 — the first error is the one to show
+            log(f"That did not work either: {again}")
+        if isinstance(e, asyncio.TimeoutError):
+            raise RuntimeError("The app did not start in time.") from e
+        raise
+
+
+async def _undo(app_id: str, before: dict, had_data: list[str]) -> None:
+    compose, values_file = before
+    if before[compose] is not None:         # it ran with other settings until now
+        store.write_atomic(compose, before[compose])
+        await _compose(app_id, "up", "-d", timeout=180)
+    else:                                   # data of an earlier install stays
+        await _compose(app_id, "down", *([] if had_data else ["-v"]), timeout=180)
+        compose.unlink()
+    if before[values_file] is not None:
+        store.write_atomic(values_file, before[values_file])
+    elif not had_data:
+        values_file.unlink(missing_ok=True)
+        if before[compose] is None:
+            compose.parent.rmdir()
 
 
 async def uninstall(app_id: str, remove_data: bool = False) -> str:
-    if not (APPS_DIR / app_id / "docker-compose.yml").exists():
+    """Take an app away. Its data stays, together with the values needed to use
+    it again, unless `remove_data` says otherwise. With it, also the data that an
+    earlier uninstall left behind goes."""
+    folder = _dir(app_id)
+    compose = folder / "docker-compose.yml"
+    if not compose.exists() and not (remove_data and folder.exists()):
         raise ValueError("App is not installed")
-    args = ["down"] + (["-v"] if remove_data else [])
-    out = await _compose(app_id, *args)
-    if remove_data:
-        for f in (APPS_DIR / app_id).iterdir():
-            f.unlink()
-        (APPS_DIR / app_id).rmdir()
-    return out
+    if app_id in _busy:
+        raise ValueError("This app is being installed or removed right now")
+    _busy.add(app_id)
+    try:
+        out = ""
+        if compose.exists():
+            store.write_json(folder / "values.json", saved_values(app_id))
+            out = await _compose(app_id, "down", "--remove-orphans", *(["-v"] if remove_data else []))
+            compose.unlink()
+        if remove_data:
+            for name in await volumes(app_id):
+                r = await dockerapi.client().delete(f"/volumes/{name}")
+                if r.status_code not in (204, 404):
+                    raise RuntimeError(f"The data in {name} could not be deleted: {r.json().get('message', r.text)}")
+            shutil.rmtree(folder)
+        return out
+    finally:
+        _busy.discard(app_id)
 
 
 def _detect_patterns(app: dict) -> list[str]:
@@ -245,6 +518,7 @@ async def installed() -> dict[str, dict]:
                 "running": any(c["state"] == "running" for c in app_containers),
                 "containers": [c["name"] for c in app_containers],
                 "ports": sorted({p["public"] for c in app_containers for p in c["ports"]}),
+                "port": home.web_port(app_containers),
             }
             continue
         # external detection by image match (skip helper images like mariadb)
@@ -264,5 +538,6 @@ async def installed() -> dict[str, dict]:
                 "running": any(c["state"] == "running" for c in matches),
                 "containers": [c["name"] for c in matches],
                 "ports": sorted({p["public"] for c in matches for p in c["ports"]}),
+                "port": home.web_port(matches),
             }
     return result

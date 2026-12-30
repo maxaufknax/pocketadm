@@ -2919,3 +2919,37 @@ audio.file-media { width: 100%; background: none; }
 .score-banner b, .score-banner .muted { color: inherit; }
 .score-banner .muted { color: var(--muted); }
 #checks-list .fold { margin: 0; }
+
+/* ---------- app store ---------- */
+.store-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.store-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 12px; text-align: left; color: var(--text); font: inherit;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 14px; cursor: pointer; }
+.store-row .grow, .app-hero .grow { display: flex; flex-direction: column; min-width: 0; }
+.store-row .card-sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.store-row .pill, .store-row .chev { flex: none; }
+@media (hover: hover) { .store-row:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); } }
+.app-hero { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+.app-about p { margin: 0 0 10px; line-height: 1.5; }
+.app-about, .install-form { margin-bottom: 14px; }
+.app-main-actions { margin-bottom: 12px; }
+.app-about { margin-top: 14px; }
+a.btn { text-decoration: none; text-align: center; }
+.app-main-actions .btn { flex: 1; justify-content: center; text-align: center; }
+.install-form { display: flex; flex-direction: column; gap: 14px; border-top: 1px solid var(--border); padding-top: 14px; }
+.app-field { display: block; margin: 0; }
+.app-field .field-row { margin: 5px 0 0; }
+.app-field .field-row input { flex: 1; min-width: 0; }
+.app-field .hint { display: block; margin-top: 6px; font-size: 13px; }
+.choices { border: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.choices legend { padding: 0; margin-bottom: 6px; font-size: 13px; color: var(--muted); }
+.install-form .choice { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; margin: 0; padding: 11px 12px; border: 1px solid var(--border); border-radius: 12px; cursor: pointer; color: var(--text); }
+.choice > span { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.choice .muted { font-size: 12.5px; line-height: 1.4; }
+.install-form .choice input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); }
+.choice:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+details.more > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+details.more[open] > summary { margin-bottom: 8px; }
+.note.good { border-color: color-mix(in srgb, var(--accent2) 40%, var(--border)); }
+.job-success { display: grid; gap: 10px; margin: 12px 0; }
+.secret-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.secret-row code { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: all; }

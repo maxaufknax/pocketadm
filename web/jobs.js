@@ -8,11 +8,12 @@ function jobModal(title, jobId, note, onDone, { fix = "", success = null } = {})
   const finish = onDone || (() => { loadUpdates(true); refreshLive(); });
   const log = el("div", { class: "joblog", tabindex: "0", "aria-label": "Log" });
   const step = el("div", { class: "job-step", role: "status" }, "Starting…");
+  const hint = note ? el("div", { class: "muted" }, note) : null;
   const time = el("span", { class: "job-time muted" });
   const mark = el("span", { class: "job-mark run" });
   const end = el("div", {});
   const body = el("div", { class: "job" },
-    el("div", { class: "job-head" }, mark, el("div", { class: "job-main" }, step, note ? el("div", { class: "muted" }, note) : null), time),
+    el("div", { class: "job-head" }, mark, el("div", { class: "job-main" }, step, hint), time),
     log, end);
   const show = () => { openModal(title, body, { guard }); };
   const began = Date.now();
@@ -32,6 +33,7 @@ function jobModal(title, jobId, note, onDone, { fix = "", success = null } = {})
     mark.className = "job-mark " + state;
     mark.append(ic(state === "done" ? "check" : "x"));
     step.textContent = text;
+    hint?.remove();
     hap(state === "done" ? "success" : "error");
     if (!watched) toast(`${title}: ${text}`, { kind: state === "done" ? "good" : "bad", action: { label: "Show", run: show } });
   };
