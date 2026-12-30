@@ -1664,7 +1664,8 @@ button.iconled, a.iconled { justify-content: center; }
 .iconbtn { display: inline-flex; align-items: center; padding: 6px; border-radius: 9px; }
 .iconbtn svg { width: 19px; height: 19px; }
 .host-caret svg { width: 12px; height: 12px; opacity: .6; display: block; }
-.hostname { gap: 5px; }
+.hostname { gap: 5px; min-width: 0; }
+.hostname #host-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* tab icons (mobile pill) */
 .tab .ico { display: inline-flex; align-items: center; justify-content: center; }
@@ -2560,7 +2561,9 @@ html, body { overscroll-behavior: none; }
   background: var(--accent2, #2ecc71);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent2, #2ecc71) 22%, transparent);
 }
-.ts-kill { color: var(--muted); flex: none; padding: 4px; border-radius: 8px; }
+.ts-open { display: flex; align-items: center; gap: inherit; flex: 1; min-width: 0; background: none; border: 0; padding: 0; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+.ts-row-main > span { display: block; }
+.ts-kill { color: var(--muted); flex: none; padding: 8px; margin: -6px -6px -6px 0; border-radius: 8px; background: none; border: 0; cursor: pointer; }
 .ts-kill:active { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
 .ts-kill svg.i { width: 14px; height: 14px; }
 .ts-actions { display: flex; gap: 8px; margin-top: 14px; }
@@ -2876,6 +2879,7 @@ audio.file-media { width: 100%; background: none; }
 .upd-card { margin-bottom: 0; }
 .upd-card .card-row { gap: 12px; }
 .upd-card.held { margin-bottom: 12px; }
+.upd-card .card-title { white-space: normal; }
 .upd-card .file-kebab { margin: -8px -10px -8px -6px; }
 .upd-card .prio { vertical-align: 1px; margin-left: 4px; text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 600; }
 .score-ring { position: relative; width: 58px; height: 58px; flex: none; display: grid; place-items: center; --c: var(--accent2); }

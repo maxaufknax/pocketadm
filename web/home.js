@@ -44,7 +44,7 @@ function renderHome() {
   if (!h) {
     // a server that predates /api/home (it is in the list of another one)
     if (homeState.error?.status === 404) return box.replaceChildren();
-    return box.replaceChildren(homeState.error ? errorBox("Your server does not answer", homeState.error, loadHome) : skeletonRows(3));
+    return box.replaceChildren(homeState.error ? errorBox(homeState.error.offline ? "Your server does not answer" : "The overview did not load", homeState.error, loadHome) : skeletonRows(3));
   }
   const quiet = quietList(), open = h.attention.filter((a) => !quiet.includes(a.id));
   const parts = [homeHero(h, open)];

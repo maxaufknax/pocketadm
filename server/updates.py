@@ -69,6 +69,8 @@ SERVICE_META = {
     "paperless":    ("Paperless-ngx", "📄", "Documents", False),
     "syncthing":    ("Syncthing", "🔄", "Files & Sync", False),
     "minecraft":    ("Minecraft Server", "⛏️", "Games", False),
+    "helmsman":     ("PocketADM", "🧭", "Management", True),
+    "pocketadm":    ("PocketADM", "🧭", "Management", True),
     "watchtower":   ("Watchtower", "🗼", "Management", False),
     "unbound":      ("Unbound", "🛡️", "DNS", True),
     "ntfy":         ("ntfy", "🔔", "Notifications", False),

@@ -838,13 +838,16 @@ async def set_server(body: ServerBody):
 
 @app.get("/api/server/identity", dependencies=[authed])
 async def server_identity():
-    ident = await asyncio.to_thread(hostuser.identity)
+    ident = demodata.server_users()[0] if config.DEMO else await asyncio.to_thread(hostuser.identity)
     ident["display_name"] = config.get_server_name()
     return ident
 
 
 @app.get("/api/server/users", dependencies=[authed])
 async def server_users():
+    if config.DEMO:
+        ident, users = demodata.server_users()
+        return {"users": users, "identity": ident, "can_manage": True, "reason": ""}
     ident = await asyncio.to_thread(hostuser.identity)
     users = await asyncio.to_thread(hostuser.list_users)
     return {"users": users, "identity": ident,

@@ -179,9 +179,12 @@ function filesCrumbs(r) {
     crumbs.append(el("button", { class: "iconled", onclick: () => openRoots() }, ic("hard-drive"), " Places"));
   }
   if (!root) return crumbs;
+  // the server knows its own names for paths; the root is what is left of this one
+  const below = root === "/" ? r.path : r.path.slice(root.length);
+  const rootName = (r.display || "").endsWith(below) ? r.display.slice(0, r.display.length - below.length) || "/" : hostPath(root);
   if (roots.length !== 1) crumbs.append(el("span", { class: "muted" }, "›"));
   crumbs.append(el("button", { class: roots.length === 1 ? "iconled" : "", onclick: () => loadFiles(root) },
-    roots.length === 1 ? ic("hard-drive") : null, " " + hostPath(root)));
+    roots.length === 1 ? ic("hard-drive") : null, " " + rootName));
   let acc = root === "/" ? "" : root;
   for (const seg of r.path.slice(root.length).split("/").filter(Boolean)) {
     acc += "/" + seg;

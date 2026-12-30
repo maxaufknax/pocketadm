@@ -717,6 +717,10 @@ const LIVE_VIEWS = ["home", "health", "apps"];
 async function refreshLive() {
   const wantVitals = state.view === "home";
   const wantServices = state.view === "apps";
+  // the page itself is there at once, its contents follow
+  if (wantVitals) { renderShortcuts(); if (!homeState.data) { renderHome(); loadHome(); } }
+  const list = $("#service-list"), empty = wantServices && (!list.children.length || !!list.querySelector(":scope > .empty-box"));
+  if (empty) list.replaceChildren(skeletonRows(6));
   try {
     if (wantVitals) { state.system = await api("/system"); renderVitals(state.system); }
     if (wantServices) {
@@ -731,6 +735,7 @@ async function refreshLive() {
     setOnline(true);
   } catch (e) {
     setOnline(false);
+    if (empty) list.replaceChildren(errorBox("Your apps did not load", e, refreshLive));
   }
   // Deliberately outside the fetch try: a rendering bug in the glance must not
   // masquerade as "your server is unreachable" (it did exactly that once).
@@ -1868,8 +1873,12 @@ function noModelYet(sel) {
   return some;
 }
 
-async function populateModels() {
-  if (modelsReady) return;
+let modelsLoading = null;
+function populateModels() {
+  if (modelsReady) return Promise.resolve();
+  return modelsLoading ||= loadModels().finally(() => { modelsLoading = null; });
+}
+async function loadModels() {
   try {
     const { providers, default: def } = await api("/ai/models");
     const sel = $("#chat-model");
@@ -3555,15 +3564,23 @@ async function showTermStart() {
   $("#terminal")?.classList.add("hidden");
   $(".key-bar")?.classList.add("hidden");   // no shell to type into yet
   $("#term-status")?.classList.add("hidden");
-  panel.innerHTML = "";
-  panel.append(el("div", { class: "ts-hero" },
+  const round = showTermStart.round = (showTermStart.round || 0) + 1;
+  if (!panel.children.length) panel.replaceChildren(skeletonRows(4));
+  let targets, live;
+  try {
+    [targets, live] = await Promise.all([refreshTermTargets(),
+      api("/terminal/sessions").then((r) => (r.sessions || []).filter((s) => s.alive))]);
+    if (!targets) throw new Error("The server did not say where a shell can open");
+  } catch (e) {
+    if (round === showTermStart.round) panel.replaceChildren(errorBox("The terminal did not load", e, showTermStart));
+    return;
+  }
+  if (round !== showTermStart.round) return;         // asked again in the meantime
+  panel.replaceChildren(el("div", { class: "ts-hero" },
     el("span", { class: "ts-ico", "data-icon": "terminal" }),
-    el("div", { class: "ts-title" }, "No terminal open"),
+    el("div", { class: "ts-title" }, live.length ? "Pick up where you left off" : "No terminal open"),
     el("div", { class: "ts-sub" },
       "A shell here runs on the server itself — it keeps going when you close the app.")));
-
-  const [targets, sessions] = await Promise.all([refreshTermTargets(), listTermSessions()]);
-  const live = sessions.filter((s) => s.alive);
 
   // Sessions minted before this screen existed carry their raw context as the
   // title ("local"), so fall back to the target's human label.
@@ -3581,19 +3598,21 @@ async function showTermStart() {
   if (live.length) {
     panel.append(el("div", { class: "ts-head" }, `Still running (${live.length})`));
     for (const s of live) {
-      panel.append(el("button", { class: "ts-row", onclick: () => {
-        state.termSessionId = s.id;
-        setTermContext(s.context, niceTitle(s), targetFor(s.context)?.icon || "terminal");
-        hideTermStart();
-        connectTerminal();
-      } },
-        el("span", { class: "ts-dot live" }),
-        el("div", { class: "ts-row-main" },
-          el("div", { class: "ts-row-title" }, niceTitle(s)),
-          el("div", { class: "ts-row-sub" }, "opened " + timeAgo(s.created))),
-        el("span", { class: "ts-kill", title: "end this session", onclick: async (e) => {
-          e.stopPropagation();
-          try { await api("/terminal/sessions/" + s.id, { method: "DELETE" }); } catch {}
+      panel.append(el("div", { class: "ts-row" },
+        el("button", { class: "ts-open", onclick: () => {
+          state.termSessionId = s.id;
+          setTermContext(s.context, niceTitle(s), targetFor(s.context)?.icon || "terminal");
+          hideTermStart();
+          connectTerminal();
+        } },
+          el("span", { class: "ts-dot live" }),
+          el("span", { class: "ts-row-main" },
+            el("span", { class: "ts-row-title" }, niceTitle(s)),
+            el("span", { class: "ts-row-sub" }, "opened " + timeAgo(s.created)))),
+        el("button", { class: "ts-kill", title: "end this session", "aria-label": `End the session ${niceTitle(s)}`, onclick: async () => {
+          if (!await ask({ title: "End this session?", text: "Whatever runs in it is stopped.", ok: "End it", danger: true })) return;
+          try { await api("/terminal/sessions/" + s.id, { method: "DELETE" }); }
+          catch (e) { failed("The session is still open", e); }
           showTermStart();
         }, "data-icon": "x" })));
     }
@@ -3620,7 +3639,7 @@ async function showTermStart() {
   }
   panel.append(el("div", { class: "ts-actions" },
     el("button", { class: "btn primary iconled", onclick: () => openTermTargets() },
-      ic("plus"), " Somewhere else…"),
+      ic("plus"), " Elsewhere…"),
     el("button", { class: "btn iconled", onclick: () => openExplorer() },
       ic("folder"), " Browse files")));
   hydrateIcons(panel);
@@ -4544,7 +4563,7 @@ async function loadServerIdentity() {
     ["monitor", "Hostname", d.hostname],
     ["disc", "Operating system", d.os],
     ["puzzle", "Kernel", `${d.kernel} · ${d.arch}`],
-    ["users", "Accounts", `${d.counts.human} people · ${d.counts.admins} admin · ${d.counts.system} service`],
+    ["users", "Accounts", `${people(d.counts.human)} · ${d.counts.admins} admin · ${d.counts.system} service`],
   ];
   const grid = el("div", { class: "ident-grid" });
   for (const [ico, k, v] of rows) {
@@ -5054,6 +5073,8 @@ $("#logout").addEventListener("click", async () => {
 });
 
 /* ------------------------------------------------- people & access */
+const people = (n) => n === 1 ? "1 person" : `${n} people`;
+
 
 let usersState = { canManage: false };
 
@@ -5066,7 +5087,7 @@ async function loadUsers() {
   usersState = { canManage: r.can_manage, users: r.users };
   const humans = r.users.filter((u) => u.kind === "human");
   const system = r.users.filter((u) => u.kind === "system");
-  $("#users-count").textContent = `${humans.length} people · ${system.length} service`;
+  $("#users-count").textContent = `${people(humans.length)} · ${system.length} service`;
   $("#users-manage-note").textContent = r.can_manage
     ? "You can change passwords and access rights right here."
     : (r.reason || "Accounts are read-only in this environment.");
@@ -6329,13 +6350,12 @@ async function openInventory() {
 
 async function loadInventory() {
   const box = $("#inventory-body");
-  box.innerHTML = "";
-  box.append(el("div", { class: "muted" }, "Loading…"));
+  box.replaceChildren(skeletonRows(8));
   try {
     const d = await api("/inventory");
     renderInventory(box, d);
   } catch (e) {
-    box.replaceChildren(el("div", { class: "error" }, "✕ " + e.message));
+    box.replaceChildren(errorBox("The overview did not load", e, loadInventory));
   }
 }
 
@@ -7653,11 +7673,11 @@ async function boot() {
         if (seeded) state.chatId = seeded.id;
       } catch {}
     }
-    await populateModels();   // picker ready before the first session snapshot
     const wanted = nav.parse(location.hash);
     if (openChat || !wanted.view) showView(openChat ? "vibe" : "home");
     else nav.show(wanted.view, wanted.sub);
     chatConnect();
+    populateModels();         // asks the AI providers, which can take seconds: nothing waits for it
     // preload updates so the health badge is meaningful
     api("/updates").then((r) => { state.updates = r; updateHealthBadge(); }).catch(() => {});
     refreshNotifs();

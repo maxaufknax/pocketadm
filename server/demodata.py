@@ -24,7 +24,7 @@ CONTAINERS = [
     ("uptime-kuma",      "louislam/uptime-kuma:1",             "running", [(3001, 3001)],"monitoring", "uptime-kuma", 96, "healthy"),
     ("gitea",            "gitea/gitea:1.22",                   "running", [(3000, 3002), (22, 2222)], "git", "server", 480, ""),
     ("helmsman",         "ghcr.io/maxaufknax/helmsman:latest", "running", [(8080, 8090)],"helmsman", "helmsman", 24, ""),
-    ("backup-runner",    "offen/docker-volume-backup:v2",      "exited",  [],            "backup", "backup", 0, ""),
+    ("speedtest-tracker", "lscr.io/linuxserver/speedtest-tracker:latest", "exited", [], "speedtest", "speedtest-tracker", 0, ""),
 ]
 
 _LOG_LINES = [
@@ -49,7 +49,7 @@ def list_containers(all_: bool = True) -> list[dict]:
             "state": state,
             "status": (f"Up {hours // 24} days" if hours >= 48 else f"Up {hours} hours")
                       + (f" ({health})" if health else "") if state == "running"
-                      else "Exited (0) 2 hours ago",
+                      else "Exited (1) 2 hours ago",
             "health": health,
             "ports": [{"private": pr, "public": pu, "type": "tcp", "ip": "0.0.0.0"}
                       for pr, pu in ports],
@@ -367,6 +367,7 @@ def start_activity() -> None:
                           source="demo")
 
     tasks.spawn(ticker())
+    tasks.every(3 * 3600, seed, "refreshing the demo")      # nobody meets "checked 3 weeks ago"
 
 
 def accounts() -> dict:
@@ -448,23 +449,25 @@ def _seed_chat() -> dict:
 
 
 def _seed_report() -> dict:
-    now = _NOW - 1800
+    now = time.time() - 1800
     checks = [
         {"id": "res-cpu", "group": "Resources", "title": "CPU & memory", "icon": "📊",
-         "status": "ok", "summary": "Load is healthy (0.2), 2.0 GiB RAM free of 7.7 GiB."},
+         "status": "ok", "summary": "Load is healthy, 15.3 GiB RAM free of 32 GiB."},
         {"id": "disk", "group": "Resources", "title": "Disk space", "icon": "💾",
-         "status": "warn", "summary": "Root filesystem 78% full (137 GB free).",
-         "recommendation": "Prune old Docker images: `docker image prune -a` frees ~6 GB."},
+         "status": "ok", "summary": "/ is 73% full (102 GB free)."},
         {"id": "ssh-root", "group": "SSH", "title": "SSH root login", "icon": "🔐",
-         "status": "ok", "summary": "PermitRootLogin is disabled and password auth is off."},
+         "status": "crit", "summary": "root may log in with a password — the first thing attackers try.",
+         "recommendation": "Set `PermitRootLogin prohibit-password` in /etc/ssh/sshd_config and restart ssh."},
+        {"id": "authlog", "group": "SSH", "title": "SSH login attempts", "icon": "🚪",
+         "status": "warn", "summary": "1,204 failed logins in the last 24 hours, most of them for root.",
+         "recommendation": "Harmless with keys only; turn password logins off."},
         {"id": "fail2ban", "group": "SSH", "title": "fail2ban", "icon": "🛡️",
          "status": "ok", "summary": "Active — 3 IPs currently banned on the sshd jail."},
-        {"id": "updates", "group": "Updates", "title": "Container image updates", "icon": "⬆️",
-         "status": "warn", "summary": "2 images have newer versions (nextcloud, vaultwarden).",
+        {"id": "docker-updates", "group": "Updates", "title": "Docker image updates", "icon": "⬆️",
+         "status": "warn", "summary": "12 images have newer versions, 5 of them important.",
          "recommendation": "Review and apply from the Updates tab; snapshots let you roll back."},
-        {"id": "backups", "group": "Backups", "title": "Volume backups", "icon": "🗄️",
-         "status": "crit", "summary": "No backup ran in the last 7 days for 'cloud' and 'vault'.",
-         "recommendation": "Set up a scheduled volume backup — this is your biggest risk."},
+        {"id": "backups", "group": "Backups", "title": "Backups", "icon": "🗄️",
+         "status": "ok", "summary": "4 apps are copied to the backup drive every night."},
         {"id": "ports", "group": "Network", "title": "Exposed ports", "icon": "🌐",
          "status": "ok", "summary": "Only 80/443 are public; everything else is bound to localhost."},
     ]
@@ -475,16 +478,16 @@ def _seed_report() -> dict:
 
 def _seed_notifications() -> list[dict]:
     """Watch messages as the real watch writes them: prose, with links."""
-    base = _NOW
+    base = time.time()
     raw = [
-        ("important", "warn", "backup", "No backup ran for the vault in a week",
-         "The nightly volume backup has not finished since last Tuesday — the backup container "
-         "exits right after starting because its target disk is not mounted. Plug the USB drive "
-         "back in and run `docker start backup-runner`, or ask the assistant to check the mount.",
-         2 * 3600, [{"kind": "container", "label": "Open backup-runner", "target": "backup-runner"},
+        ("important", "warn", "speedtest", "Speedtest Tracker does not start any more",
+         "It stops a second after starting since its update this morning: the new version needs an "
+         "APP_KEY, and the compose file has none. Your other apps are not affected. The assistant "
+         "can add the key and start it again.",
+         2 * 3600, [{"kind": "container", "label": "Open speedtest-tracker", "target": "speedtest-tracker"},
                     {"kind": "open", "label": "Health", "target": "checks"}]),
         ("info", "info", "disk-trend", "The disk fills up in about six weeks",
-         "Root is at 78% and grew by 2.1 GB a day this week, mostly Jellyfin's transcode cache. "
+         "Root is at 73% and grew by 2.4 GB a day this week, mostly Jellyfin's transcode cache. "
          "At this pace it is full in roughly six weeks; clearing the cache frees about 9 GB.",
          20 * 3600, [{"kind": "open", "label": "Storage", "target": "storage"}]),
         ("critical", "crit", "nextcloud-down", "Nextcloud was down for 4 minutes",
@@ -502,8 +505,8 @@ def _seed_notifications() -> list[dict]:
                     "importance": importance, "topic": topic, "actions": actions + [
                         {"kind": "assistant", "label": "Ask the assistant",
                          "prompt": f"The watch wrote: \"{body}\" — what should I do?"}],
-                    "steps": [{"tool": "run_command", "detail": "docker ps -a --filter name=backup",
-                               "output": "backup-runner  Exited (1) 2 hours ago", "ms": 140}]})
+                    "steps": [{"tool": "run_command", "detail": "docker ps -a --filter status=exited",
+                               "output": "speedtest-tracker  Exited (1) 2 hours ago", "ms": 140}]})
     return out
 
 
@@ -514,7 +517,7 @@ def seed_channel() -> None:
     try:
         data = json.loads(channel.CHANNEL_FILE.read_text())
         newest = max((m.get("t", 0) for m in data.get("messages", [])), default=0)
-        if data.get("messages") and time.time() - newest < 3 * 86400:
+        if time.time() - newest < 86400 and any(m.get("topic") == "speedtest" for m in data["messages"]):
             return
     except (OSError, ValueError):
         pass
@@ -539,7 +542,7 @@ def seed_channel() -> None:
             kind="incident", actions=[{"kind": "container", "label": "Open nextcloud", "target": "nextcloud"}]),
         msg(20 * 3600, "watch", "The disk fills up in about six weeks at this pace — mostly "
             "Jellyfin's transcode cache.",
-            detail="Root is at 78% and grew by 2.1 GB a day this week. Clearing "
+            detail="Root is at 73% and grew by 2.4 GB a day this week. Clearing "
                    "/var/lib/jellyfin/transcodes frees about 9 GB.",
             title="Disk full in about six weeks", topic="disk-trend",
             actions=[{"kind": "open", "label": "Storage", "target": "storage"}]),
@@ -547,13 +550,13 @@ def seed_channel() -> None:
         msg(19 * 3600 - 40, "watch", "Yes — Jellyfin rebuilds it when someone watches something. "
             "Nothing is playing right now, so now is a good time.", kind="chat",
             actions=[{"kind": "container", "label": "Open jellyfin", "target": "jellyfin"}]),
-        msg(2 * 3600, "watch", "The vault backup has not run for a week: the backup container "
-            "exits right away because its target drive is not mounted.",
-            detail="backup-runner exited with code 1 every night since Tuesday (\"/mnt/backup: no "
-                   "such device\"). Plug the USB drive back in, then run `docker start backup-runner`.",
-            title="No vault backup for a week", importance="important", topic="backup",
-            kind="incident", actions=[{"kind": "container", "label": "Open backup-runner",
-                                       "target": "backup-runner"},
+        msg(2 * 3600, "watch", "Speedtest Tracker does not start any more since its update this "
+            "morning: the new version needs an APP_KEY.",
+            detail="speedtest-tracker exits with code 1 a second after starting (\"No application "
+                   "encryption key has been specified\"). Add APP_KEY to its compose file, then start it.",
+            title="Speedtest Tracker does not start", importance="important", topic="speedtest",
+            kind="incident", actions=[{"kind": "container", "label": "Open speedtest-tracker",
+                                       "target": "speedtest-tracker"},
                                       {"kind": "open", "label": "Health", "target": "checks"}]),
     ]
     try:
@@ -573,16 +576,16 @@ def watch_status() -> dict:
         "route": {"provider": "mistral", "model": "mistral-medium-latest",
                   "label": "Mistral API", "usable": True},
         "running": False, "paused": False, "quiet_now": False,
-        "last_round": _NOW - 3600, "next_round": _NOW + 7200,
+        "last_round": time.time() - 3600, "next_round": time.time() + 7200,
         "sent_today": {"critical": 0, "important": 1, "info": 0},
         "spent_30d": 0.84, "budget_left": 4.16, "pending_events": 0,
-        "runs": [{"t": _NOW - 3600, "kind": "observe", "decision": "silent",
+        "runs": [{"t": time.time() - 3600, "kind": "observe", "decision": "silent",
                   "reason": "all quiet", "provider": "mistral", "model": "mistral-medium-latest",
                   "cost": 0.03},
-                 {"t": _NOW - 2 * 3600, "kind": "incident", "decision": "notify",
-                  "importance": "important", "topic": "backup", "provider": "mistral",
+                 {"t": time.time() - 2 * 3600, "kind": "incident", "decision": "notify",
+                  "importance": "important", "topic": "speedtest", "provider": "mistral",
                   "model": "mistral-medium-latest", "cost": 0.05}],
-        "held": [], "memory": ["Disk / 78% on Monday", "Minecraft is stopped on purpose"],
+        "held": [], "memory": ["Disk / 73% on Monday", "Minecraft is stopped on purpose"],
     }
 
 
@@ -624,6 +627,25 @@ def _demo_unit(row: tuple) -> dict:
             "custom": custom, "path": f"/etc/systemd/system/{unit}" if custom else ""}
 
 
+def server_users() -> tuple[dict, list[dict]]:
+    """The accounts of the sample server, not those of the demo container."""
+    def row(name, uid, gecos, role, groups=(), kind="human", admin=False, locked=False):
+        home = "/root" if name == "root" else f"/home/{name}" if kind == "human" else "/nonexistent"
+        return {"name": name, "uid": uid, "shell": "/bin/bash" if kind == "human" else "/usr/sbin/nologin", "home": home,
+                "gecos": gecos, "groups": [name, *groups], "primary_group": name, "kind": kind, "is_admin": admin,
+                "is_root": uid == 0, "locked": locked, "can_login": kind == "human" and not locked,
+                "in_docker": "docker" in groups, "role": role}
+    users = [row("root", 0, "root", "Administrator (root)", admin=True, locked=True),
+             row("admin", 1000, "Admin", "Administrator", ("sudo", "docker"), admin=True),
+             row("family", 1001, "Family", "Standard user"),
+             *(row(n, uid, n, "Service account", kind="system", locked=True)
+               for n, uid in (("daemon", 1), ("www-data", 33), ("systemd-network", 998), ("sshd", 106), ("minecraft", 990)))]
+    host = inventory()["host"]
+    return {"hostname": "homeserver", "os": host["os"], "os_id": "ubuntu", "kernel": host["kernel"], "arch": host["arch"],
+            "in_container": True, "host_access": True, "manage_reason": "", "admin_group": "sudo",
+            "counts": {"total": len(users), "human": 3, "admins": 2, "system": 5}}, users
+
+
 def inventory() -> dict:
     stacks: dict[str, dict] = {}
     for c in list_containers(True):
@@ -635,7 +657,7 @@ def inventory() -> dict:
     units = [_demo_unit(r) for r in _DEMO_UNITS]
     return {
         "time": time.time(),
-        "host": {"hostname": "demo-server", "os": "Ubuntu 24.04.1 LTS", "kernel": "6.8.0-45-generic",
+        "host": {"hostname": "homeserver", "os": "Ubuntu 24.04.1 LTS", "kernel": "6.8.0-45-generic",
                  "arch": "x86_64", "cores": 8, "memory": 32 * 1024 ** 3, "uptime": 12 * 86400 + 3600},
         "stacks": sorted(stacks.values(), key=lambda s: s["project"]),
         "containers": [],
@@ -660,7 +682,7 @@ def unit_detail(unit: str) -> dict:
         raise ValueError("No such unit in the demo")
     d = _demo_unit(row)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 3600))
-    d["logs"] = "\n".join(f"{stamp} demo-server systemd[1]: {line}" for line in (
+    d["logs"] = "\n".join(f"{stamp} homeserver systemd[1]: {line}" for line in (
         f"Starting {unit} - {row[1]}…", f"Started {unit} - {row[1]}.",
         f"{unit}: Deactivated successfully." if row[2] == "inactive" else f"{unit}: running fine."))
     return d
@@ -729,10 +751,11 @@ def seed() -> None:
 
         reports_dir = config.DATA_DIR / "reports"
         reports_dir.mkdir(exist_ok=True)
-        if not any(reports_dir.glob("*.json")):
-            rep = _seed_report()
-            fname = time.strftime("%Y%m%d-%H%M%S", time.localtime(rep["time"])) + ".json"
-            (reports_dir / fname).write_text(json.dumps(rep))
+        for old in reports_dir.glob("*.json"):     # only ever written here
+            old.unlink()
+        rep = _seed_report()
+        fname = time.strftime("%Y%m%d-%H%M%S", time.localtime(rep["time"])) + ".json"
+        (reports_dir / fname).write_text(json.dumps(rep))
 
         # the watch's sample messages, refreshed when they have grown stale so a
         # visitor never meets "3 weeks ago" on the first screen
@@ -742,7 +765,7 @@ def seed() -> None:
         except ValueError:
             existing = []
         newest = max((n.get("time", 0) for n in existing), default=0)
-        if not any(n.get("kind") == "watch" for n in existing) or time.time() - newest > 3 * 86400:
+        if not any(n.get("fp") == "speedtest" for n in existing) or time.time() - newest > 86400:
             notif_file.write_text(json.dumps(_seed_notifications()))
     except Exception:
         pass

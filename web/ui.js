@@ -228,6 +228,8 @@ const nav = {
     if (this.skip) { this.skip = false; return; }
     const to = e.state || this.parse(location.hash);
     const here = this.here;
+    // an address typed or opened from a bookmark: a step like any other
+    if (!e.state) history.replaceState({ ...to, from: here.view }, "");
     if (modalOpen()) {
       const guard = sheet.guard;
       if (guard) {

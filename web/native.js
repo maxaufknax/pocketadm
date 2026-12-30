@@ -88,7 +88,7 @@
       else if (kind === "light" || kind === "medium" || kind === "heavy")
         quiet(() => H.impact({ style: kind.toUpperCase() }));
       else quiet(() => H.notification({ type: kind.toUpperCase() }));
-    } else if (navigator.vibrate && VIB[kind]) {
+    } else if (navigator.vibrate && navigator.userActivation?.hasBeenActive !== false && VIB[kind]) {
       quiet(() => navigator.vibrate(VIB[kind]));
     }
   }
