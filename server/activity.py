@@ -25,7 +25,7 @@ import secrets
 import time
 from datetime import datetime
 
-from . import config, store, tasks
+from . import config, dockerapi, store, tasks
 
 FILE = config.DATA_DIR / "activity.jsonl"
 MAX_LINES = 6000
@@ -190,7 +190,8 @@ _AUDIT_TITLES = {
     "app_install": "App installed", "app_uninstall": "App removed",
     "agent_tool": "The assistant acted", "terminal": "Terminal opened",
     "terminal_kill": "Terminal session ended", "cli_install": "Coding agent installed",
-    "file_download": "File opened", "maintenance": "Maintenance",
+    "app_backup": "App backup", "app_restore": "App restored", "app_backup_delete": "Backup deleted",
+    "app_backup_settings": "Backup plan changed", "file_download": "File opened", "maintenance": "Maintenance",
     "loop_run": "Background check ran", "watch_message": "Watch message",
     "ai_signin": "AI account connected", "ai_signout": "AI account disconnected",
     "file_edit": "File saved", "file_create": "File created", "file_restore": "File restored",
@@ -248,6 +249,9 @@ def docker_event(e: dict) -> dict | None:
                 return {"category": "containers", "kind": "docker.health", "t": t,
                         "title": f"{name} turned unhealthy", "severity": "warn", "target": name}
             return None
+        if action in ("start", "stop", "restart", "kill", "die") and dockerapi.hushed(name) \
+                and attrs.get("exitCode", "0") in ("0", "137", "143"):
+            return None             # stopped for its backup, and running again
         words = {"start": ("started", "ok"), "stop": ("stopped", "info"),
                  "restart": ("restarted", "info"), "kill": ("was killed", "info"),
                  "oom": ("ran out of memory", "crit"), "create": ("was created", "info"),

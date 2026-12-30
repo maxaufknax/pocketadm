@@ -148,6 +148,13 @@ ENV_DOMAIN="$(env_value POCKETADM_DOMAIN)"
 ENV_TLS_PORT="$(env_value HELMSMAN_TLS_PORT)"
 ENV_TLS_BIND="$(env_value HELMSMAN_TLS_BIND)"
 
+# Drives that are plugged in later reach the container only where / is a shared
+# mount, as systemd makes it. Elsewhere Docker refuses to start with "rslave".
+if [ -z "$(env_value HOST_PROPAGATION)" ] \
+    && ! $SUDO awk '$5 == "/" && / shared:/ { found = 1 } END { exit !found }' /proc/1/mountinfo; then
+  echo "HOST_PROPAGATION=rprivate" | $SUDO tee -a "$ENVFILE" >/dev/null
+fi
+
 if [ -n "$ENV_DOMAIN" ]; then
   for p in 80 443; do
     if port_busy "$p"; then

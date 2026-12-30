@@ -88,6 +88,7 @@ function attentionRow(a) {
 
 function attentionGo(act) {
   if (act.kind === "health") return openHealth(act.target);
+  if (act.kind === "backups") return openBackups(act.target);
   if (act.kind === "usage") { openFiles(act.target); return showFolderUsage(act.target); }
   if (act.kind === "settings") { localStorage.setItem(SETTINGS_KEY, act.target); return pushSettings(); }
   if (act.kind === "chat") { showView("vibe"); return sendChat({ type: "open", id: act.target }); }

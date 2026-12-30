@@ -428,7 +428,7 @@ function checkCard(c, open) {
 /* What the server offers for a finding, as a button. */
 function checkAction(c, a, first) {
   const cls = "btn small" + (first && a.kind !== "assistant" && a.kind !== "mute" ? " primary" : "");
-  const open = { updates: () => openHealth("updates"), containers: () => openApps("installed"), storage: openStorage,
+  const open = { updates: () => openHealth("updates"), containers: () => openApps("installed"), storage: openStorage, backups: () => openBackups(),
                  activity: () => openActivity("app"), security: () => { localStorage.setItem(SETTINGS_KEY, "security"); pushSettings(); } };
   if (a.kind === "open" && open[a.target]) return el("button", { class: cls, onclick: open[a.target] }, a.label);
   if (a.kind === "job") {

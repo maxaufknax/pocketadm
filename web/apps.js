@@ -109,6 +109,7 @@ function installedPart(app, inst) {
   box.append(el("div", { class: "card-actions app-main-actions" },
     url ? el("a", { class: "btn primary iconled", href: url, target: "_blank", rel: "noopener" }, ic("external-link"), " Open") : null,
     el("button", { class: "btn iconled", onclick: () => { closeModal(); openServiceForApp(inst); } }, ic("layout-grid"), " Containers"),
+    el("button", { class: "btn iconled", onclick: () => openBackups(inst.containers[0]) }, ic("archive"), " Backups"),
     ours ? el("button", { class: "btn iconled", onclick: () => openApp(app, { form: true }) }, ic("settings"), " Settings") : null));
   if (!url && inst.running) {
     box.append(el("div", { class: "note" }, "Only the server itself can open this app right now. ",

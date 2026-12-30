@@ -2934,7 +2934,7 @@ audio.file-media { width: 100%; background: none; }
 .app-main-actions { margin-bottom: 12px; }
 .app-about { margin-top: 14px; }
 a.btn { text-decoration: none; text-align: center; }
-.app-main-actions .btn { flex: 1; justify-content: center; text-align: center; }
+.app-main-actions .btn { flex: 1 1 40%; justify-content: center; text-align: center; }
 .install-form { display: flex; flex-direction: column; gap: 14px; border-top: 1px solid var(--border); padding-top: 14px; }
 .app-field { display: block; margin: 0; }
 .app-field .field-row { margin: 5px 0 0; }
@@ -2953,3 +2953,17 @@ details.more[open] > summary { margin-bottom: 8px; }
 .job-success { display: grid; gap: 10px; margin: 12px 0; }
 .secret-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .secret-row code { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: all; }
+
+/* ---------- backups ---------- */
+.backups > * + * { margin-top: 12px; }
+.bk-list { border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+.bk-row { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.bk-row:first-child { border-top: none; }
+.bk-row .card-open { display: flex; flex-direction: row; align-items: center; gap: 12px; min-width: 0; min-height: 44px; }
+.bk-row .grow { min-width: 0; }
+.bk-row .card-open .grow, .bk-when { display: flex; flex-direction: column; min-width: 0; }
+.bk-row .card-title { overflow-wrap: anywhere; }
+.bk-row .card-sub.bad { color: var(--danger); }
+.bk-row .btn, .bk-row .switch { flex: none; margin: 0; }
+.app-field .select { width: 100%; margin-top: 5px; }
+.back-link { margin-left: -6px; }

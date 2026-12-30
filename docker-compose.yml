@@ -36,7 +36,10 @@ services:
       - POCKETADM_PUBLIC_URL=${POCKETADM_PUBLIC_URL:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - /:/host                          # host filesystem (metrics, AI context, the local terminal)
+      # The server's files (metrics, file manager, the local terminal). "rslave":
+      # a drive plugged in later shows up without a restart. Docker refuses it
+      # where / is not a shared mount (no systemd): HOST_PROPAGATION=rprivate
+      - /:/host:${HOST_PROPAGATION:-rslave}
       - helmsman_data:/data
       # - ~/.ssh:/root/.ssh:ro              # optional: for HOST_SSH key auth
 

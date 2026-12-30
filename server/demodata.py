@@ -269,13 +269,38 @@ def storage() -> dict:
          "boot", 1 * gb, int(0.04 * gb)),
     ]
     root = str(DEMO_FS)
-    return {"filesystems": [
+    return {"unseen": [], "filesystems": [
         {"mount": m, "path": root if m == "/" else root + m, "device": dev, "fstype": fs,
          "label": label, "model": model,
          "disk": disk, "transport": tr, "removable": rem, "external": kind == "external",
          "kind": kind, "total": total, "used": used, "free": total - used,
          "percent": round(100 * used / total, 1), "browsable": kind != "boot"}
         for m, dev, fs, label, model, disk, tr, rem, kind, total, used in rows]}
+
+
+def app_backups() -> dict:
+    """A plan that has worked for a while."""
+    now, gb = time.time(), 10 ** 9
+    night = now - (now % 86400) + 2 * 3600 - (86400 if now % 86400 < 2 * 3600 else 0)
+    rows = [("nextcloud", "Nextcloud", "Cloud", [("volume", "nextcloud_data", 14.2), ("volume", "nextcloud_db", .6)], 13.1),
+            ("vaultwarden", "Vaultwarden", "Security", [("volume", "vaultwarden_data", .02)], .01),
+            ("jellyfin", "Jellyfin", "Media", [("volume", "jellyfin_config", 1.1), ("folder", "/srv/media", 740)], .8),
+            ("grafana", "Grafana", "Monitoring", [("volume", "grafana_data", .12)], .04)]
+    apps, saved = [], []
+    for app, name, category, sources, size in rows:
+        apps.append({"id": app, "name": name, "icon": "", "icon_names": [app], "containers": [app], "category": category, "on": True, "error": "",
+                     "last_ok": night, "size": int(sum(s for k, _, s in sources if s < 20) * gb),
+                     "sources": [{"key": f"{kind}:{n}", "type": kind, "name": n, "at": "/data", "writes": s < 20, "more": False,
+                                  "size": int(s * gb), "on": s < 20, "note": "" if s < 20 else "the app only reads it"}
+                                 for kind, n, s in sources]})
+        saved += [{"id": f"{name}/{day}", "app": app, "name": name, "icon": "", "category": category, "reason": "",
+                   "time": night - day * 86400 + len(saved) * 40, "size": int(size * gb * (1 - day / 300)), "sources": []}
+                  for day in range(7)]
+    drives = [{k: d[k] for k in ("mount", "label", "model", "kind", "external", "free", "total")}
+              for d in storage()["filesystems"] if d["kind"] != "boot"]
+    return {"settings": {"target": "/mnt/backup", "every": "daily", "at": "02:00", "keep": 7}, "problem": "",
+            "apps": apps, "backups": sorted(saved, key=lambda b: -b["time"]), "drives": drives, "unseen": [],
+            "measuring": False, "next": night + 86400, "running": None}
 
 
 _DEMO_FEED = [

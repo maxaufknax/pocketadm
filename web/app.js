@@ -784,6 +784,7 @@ function renderShortcuts() {
   box.append(
     tile("folder", "Files", "Browse, edit, upload", () => openFiles()),
     tile("hard-drive", "Drives", "What fills them", openStorage),
+    tile("archive", "Backups", "Copies of your apps' data", () => openBackups()),
     tile("map", "Overview", "Domains, services, timers", openInventory),
     tile("activity", "Activity", "Everything that happened", () => openActivity()));
 }
@@ -1705,6 +1706,7 @@ async function showServiceUnit(u) {
   const actions = el("div", { class: "card-actions", style: "margin:0 0 12px" });
   if (anyStopped) actions.append(el("button", { class: "btn small primary",
     onclick: () => actAll("start") }, u.multi ? "Start all" : "Start"));
+  actions.append(el("button", { class: "btn small iconled", onclick: () => openBackups(u.members[0].name) }, ic("archive"), " Backups"));
   if (anyRunning) actions.append(
     el("button", { class: "btn small", onclick: () => actAll("restart") }, u.multi ? "Restart all" : "Restart"),
     el("button", { class: "btn small", onclick: () => actAll("stop") }, u.multi ? "Stop all" : "Stop"));

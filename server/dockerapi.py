@@ -18,6 +18,19 @@ def demo() -> bool:
     return config.DEMO and not os.path.exists(SOCKET)
 
 
+# Containers PocketADM itself stops and starts for a moment, with the time until
+# when: their coming and going is not news.
+_hushed: dict[str, float] = {}
+
+
+def hush(name: str, seconds: float) -> None:
+    _hushed[name] = time.time() + seconds
+
+
+def hushed(name: str) -> bool:
+    return time.time() < _hushed.get(name, 0)
+
+
 def client() -> httpx.AsyncClient:
     global _client
     if _client is None:

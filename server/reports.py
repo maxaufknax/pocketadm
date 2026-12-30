@@ -397,9 +397,13 @@ async def check_backups() -> list[dict]:
                         found.append(f"{d}/{f.name}")
             except OSError:
                 pass
+    from . import appbackup
+    own = appbackup.summary()
+    if own:
+        found.insert(0, "PocketADM app backups")
     timers = [t for t in _backup_timers() if t["enabled"]]
     found += [f"{t['name']} (systemd timer)" for t in timers]
-    stamps = [t["last_run"] for t in timers if t["last_run"]]
+    stamps = [t["last_run"] for t in timers if t["last_run"]] + ([own["last_ok"]] if own and own["last_ok"] else [])
     if found:
         summary = "backups set up: " + ", ".join(sorted(set(found))[:6])
         status = "ok"
@@ -414,10 +418,8 @@ async def check_backups() -> list[dict]:
         return [_check("backups", "Backups", "💾", status, summary,
                        recommendation=recommendation)]
     return [_check("backups", "Backups", "💾", "warn", "no backup tooling detected",
-                   recommendation="Volumes and configs are one disk failure away from gone. "
-                                  "Ask the assistant to set up restic or borgmatic to an "
-                                  "external target — and export a PocketADM settings backup "
-                                  "under More → Backup.")]
+                   recommendation="The data of your apps is one disk failure away from gone. "
+                                  "PocketADM can copy it to another drive every night.")]
 
 
 def _ago(hours: float) -> str:
@@ -549,6 +551,8 @@ def _actions(check: dict) -> list[dict]:
         acts.append({"kind": "open", "target": "security", "label": "Turn on 2FA"})
     elif cid == "app-logins":
         acts.append({"kind": "open", "target": "activity", "label": "See the sign-ins"})
+    elif cid == "backups":
+        acts.append({"kind": "open", "target": "backups", "label": "Set up backups"})
     elif cid == "docker-updates":
         acts.append({"kind": "open", "target": "updates", "label": "Review updates"})
     elif cid == "apt":

@@ -373,9 +373,15 @@ def storage() -> dict:
     info_path = f"{host}/proc/1/mountinfo" if host else "/proc/self/mountinfo"
     text = _read(info_path)
     labels = _labels(host)
-    out = []
+    out, unseen = [], []
+    reachable = _own_mounts()
     for fs in parse_mountinfo(text):
         path = (host + fs["mount"]) if host and fs["mount"] != "/" else (host or "/")
+        if host and path != host and path not in reachable:
+            # Plugged in after PocketADM started: what we see at this path is the
+            # empty folder below the drive, so its numbers would be another drive's.
+            unseen.append({"mount": fs["mount"], "label": labels.get(_block_name(fs["device"], host), "")})
+            continue
         try:
             st = os.statvfs(path)
         except OSError:
@@ -408,7 +414,12 @@ def storage() -> dict:
         })
     order = {"system": 0, "data": 1, "external": 2, "network": 3, "boot": 4}
     out.sort(key=lambda f: (order.get(f["kind"], 9), f["mount"]))
-    return {"filesystems": out}
+    return {"filesystems": out, "unseen": unseen}
+
+
+def _own_mounts() -> set[str]:
+    """Where this process has something mounted, as opposed to the server."""
+    return {line.split()[4].replace("\\040", " ") for line in _read("/proc/self/mountinfo").splitlines() if line.count(" ") > 5}
 
 
 _mounts_cache: dict = {"t": 0.0, "value": {}}

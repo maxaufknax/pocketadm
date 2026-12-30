@@ -218,8 +218,9 @@ async def _sharing(cid: str) -> list[dict]:
 
 
 async def recreate(cid: str, log: Log, image: str | None = None,
-                   ids: dict[str, str] | None = None) -> str:
+                   ids: dict[str, str] | None = None, propagation: str = "") -> str:
     """Replace a container by one on the current image of its tag (or `image`).
+    `propagation`: how it sees drives that are mounted on the server later.
     Returns the new id. Raises Crashed when the new one does not stay up; then,
     and after every other failure, the old one runs again."""
     old = await dockerapi.inspect_container(cid)
@@ -230,6 +231,9 @@ async def recreate(cid: str, log: Log, image: str | None = None,
     image = image or (old.get("Config") or {}).get("Image", "")
     was = await dockerapi.inspect_image(old.get("Image", ""))
     body, networks, kept = build_spec(old, (was or {}).get("Config"), image, ids)
+    if propagation:
+        body["HostConfig"]["Binds"] = [f"/:/host:{propagation}" if b == "/:/host" else b
+                                       for b in body["HostConfig"].get("Binds") or []]
     if not was:
         log("  The old image is gone, so its built-in defaults are carried over with the settings")
     if kept:
@@ -310,7 +314,8 @@ def own_id() -> str:
     """The id of the container this process runs in ("" outside Docker)."""
     try:
         with open("/proc/self/mountinfo") as fh:
-            m = re.search(r"/containers/([0-9a-f]{64})/(?:hostname|hosts|resolv\.conf)", fh.read())
+            # only what is mounted at our own /etc: /host shows other containers' too
+            m = re.search(r"/containers/([0-9a-f]{64})/\w[\w.]* /etc/(?:hostname|hosts|resolv\.conf) ", fh.read())
         return m.group(1) if m else ""
     except OSError:
         return ""
@@ -320,7 +325,7 @@ async def replace_self(image: str, log: Log) -> None:
     """Update the container this code runs in. It would stop itself halfway, so
     a helper started from the new image does the swap."""
     cid = own_id()
-    body = {"Image": image, "Entrypoint": ["python", "-m", "server.recreate"], "Cmd": [cid, image],
+    body = {"Image": image, "Entrypoint": ["python", "-m", "server.recreate"], "Cmd": [cid, image, *(["rslave"] if _shares_mounts() else [])],
             "Labels": {"pocketadm.helper": "self-update"},
             "HostConfig": {"AutoRemove": True, "NetworkMode": "none",
                            "Binds": [f"{dockerapi.SOCKET}:{dockerapi.SOCKET}"]}}
@@ -331,10 +336,20 @@ async def replace_self(image: str, log: Log) -> None:
         "If the new version does not come up, this one returns.")
 
 
-async def _main(cid: str, image: str) -> None:
+def _shares_mounts() -> bool:
+    """Whether the server passes on drives that are plugged in later (every
+    systemd one does)."""
+    try:
+        with open("/host/proc/1/mountinfo") as fh:
+            return any(f[4] == "/" and any(x.startswith("shared:") for x in f[6:]) for f in map(str.split, fh))
+    except OSError:
+        return False
+
+
+async def _main(cid: str, image: str, propagation: str = "") -> None:
     await asyncio.sleep(3)              # let the answer about this job reach the phone
-    await recreate(cid, print, image=image)
+    await recreate(cid, print, image=image, propagation=propagation)
 
 
 if __name__ == "__main__":
-    asyncio.run(_main(sys.argv[1], sys.argv[2]))
+    asyncio.run(_main(*sys.argv[1:4]))

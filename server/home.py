@@ -221,7 +221,8 @@ async def build(since: float = 0) -> dict:
     groups = servicegroups.annotate(containers)
     found, drives, findings = await asyncio.gather(
         domains(containers), asyncio.to_thread(_full_drives), asyncio.to_thread(_findings))
-    attention = _assistant() + broken(groups) + drives + findings + _updates()
+    from . import appbackup                 # it needs the app store, which needs this
+    attention = _assistant() + broken(groups) + drives + appbackup.attention() + findings + _updates()
     rank = {"crit": 0, "warn": 1, "info": 2}
     attention.sort(key=lambda a: rank[a["severity"]])
     checked = (reports.latest_report() or {}).get("time")
