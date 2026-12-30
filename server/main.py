@@ -5,7 +5,6 @@ import json
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (agents, ai, appstore, audit, auth, backups, bootstrap, chats,
@@ -13,7 +12,7 @@ from . import (agents, ai, appstore, audit, auth, backups, bootstrap, chats,
                localai, metrics, permissions, reports, servermap,
                servicegroups, sessions, skills, snapshots, sysinfo, tasks, terminal,
                termsessions, updates)
-from . import (accounts, activity, alerts, channel, gameservers, inventory, memory, signin, suggestions, trash, uploads, watch)
+from . import (accounts, activity, alerts, channel, gameservers, inventory, memory, signin, suggestions, trash, uploads, watch, webfiles)
 from .routes import access, files as file_routes
 
 app = FastAPI(title="Helmsman", docs_url=None, redoc_url=None)
@@ -1903,4 +1902,4 @@ async def spa_fallback(request: Request, exc):
         return JSONResponse({"detail": getattr(exc, "detail", None) or "Not found"}, status_code=404)
     return FileResponse(config.WEB_DIR / "index.html")
 
-app.mount("/", StaticFiles(directory=config.WEB_DIR, html=True), name="web")
+app.mount("/", webfiles.WebFiles(directory=config.WEB_DIR, html=True), name="web")
