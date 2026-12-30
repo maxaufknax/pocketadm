@@ -15,6 +15,7 @@ import time
 import httpx
 
 from . import ai, config, dockerapi, jobs, snapshots, store
+from . import recreate as recreate_mod
 
 _cache: dict = {"time": 0, "result": None}
 CACHE_TTL = 1800
@@ -359,7 +360,7 @@ async def check_docker_updates(force: bool = False) -> list[dict]:
     containers = await dockerapi.list_containers(all_=False)
     images: dict[str, dict] = {}
     for c in containers:
-        ref, image_id = c["image"], ""
+        ref, image_id = snapshots.original_ref(c["image"]), ""
         if _is_image_id(ref):
             # Tag moved/pruned: recover the real reference (e.g.
             # ghcr.io/open-webui/open-webui:main) from the container config, and
@@ -444,6 +445,13 @@ async def check_docker_updates(force: bool = False) -> list[dict]:
                         entry["latest_created"] = latest.get("created", "")
                         if entry["version"] and entry["latest_version"] == entry["version"]:
                             _hold_rebuild(entry, running_behind)
+                    before = snapshots.held(image)
+                    if before and remote == before and not running_behind:
+                        # rolled back from exactly this version: wait for the next
+                        entry["update_available"] = False
+                        entry["held"] = True
+                    elif before:
+                        snapshots.hold(image, "")
             except Exception as e:
                 entry["error"] = str(e)[:200]
             entry["priority"] = ("low" if entry.get("rebuild")
@@ -538,32 +546,40 @@ async def check_apt_updates(force: bool = False) -> dict:
 
 def start_update_job(image: str, recreate: bool = True) -> jobs.Job:
     """Pull the newer image as a background job with live progress, then
-    (optionally) recreate all containers running on it."""
+    (optionally) recreate all containers running on it. A second tap follows
+    the update that is already running."""
     meta = service_meta(image)
+    title = f"Update {meta['label']} ({image})"
 
     async def work(job: jobs.Job) -> None:
         await _update_one(job, image, meta, recreate)
         if job.status == "running":
             job.finish(True)
 
-    return jobs.start(f"Update {meta['label']} ({image})", "update", work)
+    return jobs.running(title) or jobs.start(title, "update", work)
+
+
+async def _containers_on(image: str) -> list[dict]:
+    """Running containers of an image: by its tag, by a bare image id when the
+    tag has moved on, or by the restore point an older rollback left them on.
+    Each with `image_id`, what it really runs."""
+    out = []
+    for c in await dockerapi.list_containers(all_=False):
+        if c["image"] != image and not _is_image_id(c["image"]) \
+                and snapshots.original_ref(c["image"]) != image:
+            continue
+        det = await dockerapi.inspect_container(c["id"])
+        if _is_image_id(c["image"]) and (det.get("Config") or {}).get("Image", "") != image:
+            continue
+        out.append({**c, "id": det.get("Id") or c["id"], "image_id": det.get("Image", "")})
+    return out
 
 
 async def _update_one(job: jobs.Job, image: str, meta: dict, recreate: bool = True) -> None:
-    # Find containers linked to this image, even when the tag has moved
-    # and docker ps reports a bare image ID (same logic as check_docker_updates).
-    containers_all = await dockerapi.list_containers(all_=False)
-    used_by: list[str] = []
-    for c in containers_all:
-        ref = c["image"]
-        if ref == image:
-            used_by.append(c["name"])
-        elif _is_image_id(ref):
-            det = await dockerapi.inspect_container(c["id"])
-            if (det.get("Config") or {}).get("Image", "") == image:
-                used_by.append(c["name"])
+    running = await _containers_on(image)
     try:
-        snap = await snapshots.create_snapshot(image, used_by)
+        snap = await snapshots.create_snapshot(image, [c["name"] for c in running],
+                                               running[0]["image_id"] if running else "")
         if snap:
             job.log(f"📸 Snapshot saved ({snap['image_id']}) — roll back anytime "
                     f"from Health → Updates → Snapshots")
@@ -578,53 +594,32 @@ async def _update_one(job: jobs.Job, image: str, meta: dict, recreate: bool = Tr
         job.log("Image updated. Containers keep running on the old "
                 "image until they are recreated.")
         return
-    # Re-lookup containers linked to this image (by tag, bare ID, or Config.Image).
-    containers_all = await dockerapi.list_containers(all_=False)
-    containers: list[dict] = []
-    for c in containers_all:
-        ref = c["image"]
-        if ref == image:
-            containers.append(c)
-        elif _is_image_id(ref):
-            det = await dockerapi.inspect_container(c["id"])
-            if (det.get("Config") or {}).get("Image", "") == image:
-                containers.append(c)
-    if not containers:
+    new = (await dockerapi.inspect_image(image) or {}).get("Id", "")
+    if not running:
         job.log("No running containers use this image — nothing to recreate.")
         return
-    for c in containers:
-        async with job.step(f"♻ Recreating {c['name']} with the new image …"):
-            new_id = await dockerapi.recreate_container(c["id"], job.log)
-        job.log(f"✓ {c['name']} started ({new_id}) — waiting for it to settle …")
-        await _wait_healthy(job, new_id, c["name"])
-    job.log(f"✓ Update finished: {meta['label']} "
-            f"({len(containers)} container{'s' if len(containers) > 1 else ''} recreated)")
-
-
-async def _wait_healthy(job: jobs.Job, cid: str, name: str, timeout: int = 45) -> None:
-    """Post-recreate sanity: report state/health so the user knows it came back."""
-    deadline = time.monotonic() + timeout
-    last = ""
-    while time.monotonic() < deadline:
+    own, done, failed = recreate_mod.own_id(), 0, []
+    myself = [c for c in running if own and c["id"] == own]
+    for c in [c for c in running if c not in myself]:
         try:
-            d = await dockerapi.inspect_container(cid)
-        except Exception:
-            return
-        state = d.get("State", {})
-        status = state.get("Status", "?")
-        health = (state.get("Health") or {}).get("Status", "")
-        cur = f"{status}{' / ' + health if health else ''}"
-        if cur != last:
-            job.log(f"  {name}: {cur}")
-            last = cur
-        if status == "running" and health in ("", "healthy"):
-            return
-        if status in ("exited", "dead"):
-            job.log(f"⚠ {name} exited right after the update — check its logs "
-                    f"(the old container config was preserved).")
-            return
-        await asyncio.sleep(3)
-    job.log(f"  {name}: still starting after {timeout}s — that can be normal for big apps.")
+            if await recreate_mod.runs(c["name"], new, image):
+                job.log(f"✓ {c['name']} runs this version")
+                continue
+            async with job.step(f"♻ Recreating {c['name']} with the new image …"):
+                new_id = await recreate_mod.recreate(c["name"], job.log, image=image)
+        except Exception as e:  # noqa: BLE001 — the others still get their turn
+            failed.append(c["name"])
+            job.log(f"✗ {c['name']}: {e}")
+            continue
+        done += 1
+        job.log(f"✓ {c['name']} runs the new version ({new_id})")
+    if failed:
+        raise RuntimeError(f"{', '.join(failed)} could not be updated and still "
+                           f"run{'s' if len(failed) == 1 else ''} the previous version")
+    job.log(f"✓ Update finished: {meta['label']} "
+            f"({done} container{'s' if done != 1 else ''} recreated)")
+    if myself:
+        await recreate_mod.replace_self(image, job.log)
 
 
 def start_update_all_job(images: list[str]) -> jobs.Job:
@@ -647,7 +642,8 @@ def start_update_all_job(images: list[str]) -> jobs.Job:
         else:
             job.finish(True, f"✓ All {ok} updates applied")
 
-    return jobs.start(f"Update all ({len(images)} images)", "update", work)
+    title = f"Update all ({len(images)} images)"
+    return jobs.running(title) or jobs.start(title, "update", work)
 
 
 EXPLAIN_SYSTEM = (

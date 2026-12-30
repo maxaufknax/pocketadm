@@ -485,6 +485,19 @@ async def remove_image(ref: str) -> bool:
     return r.status_code < 400
 
 
+async def containers_raw() -> list[dict[str, Any]]:
+    """All containers as the engine lists them (stopped ones included)."""
+    r = await client().get("/containers/json", params={"all": "true"})
+    r.raise_for_status()
+    return r.json()
+
+
+async def images_size() -> int:
+    """Bytes all image layers take together."""
+    r = await client().get("/system/df", params={"type": "image"}, timeout=120)
+    return (r.json().get("LayersSize") or 0) if r.status_code == 200 else 0
+
+
 async def list_images() -> list[dict[str, Any]]:
     r = await client().get("/images/json")
     r.raise_for_status()
@@ -497,8 +510,6 @@ async def pull_image_stream(image: str, on_progress) -> None:
     from_image, tag = ref.rsplit(":", 1)
     layers: dict[str, str] = {}
     last_emit = 0.0
-    import time as _time
-
     async with client().stream("POST", "/images/create",
                                params={"fromImage": from_image, "tag": tag},
                                timeout=1800) as resp:
@@ -525,7 +536,7 @@ async def pull_image_stream(image: str, on_progress) -> None:
                         layers[lid] = f"{status} {pct}%"
                     else:
                         layers[lid] = status
-                    now = _time.monotonic()
+                    now = time.monotonic()
                     if now - last_emit > 0.7:  # throttle progress updates
                         last_emit = now
                         done = sum(1 for s in layers.values()
@@ -535,64 +546,6 @@ async def pull_image_stream(image: str, on_progress) -> None:
                         on_progress(f"\rLayers {done}/{len(layers)} · " + " | ".join(active))
                 elif status:
                     on_progress(status)
-
-
-async def recreate_container(cid: str, on_progress, image: str | None = None) -> str:
-    """Recreate a container with its current config (after an image pull).
-
-    Watchtower-style: stop + rename old, create + start new, roll back on error.
-    `image` overrides the image reference (used for snapshot rollbacks).
-    """
-    d = await inspect_container(cid)
-    name = d.get("Name", "").lstrip("/")
-    cfg = d.get("Config", {})
-    body = {
-        **{k: cfg.get(k) for k in ("Hostname", "User", "Env", "Cmd", "Entrypoint",
-                                   "WorkingDir", "Labels", "ExposedPorts", "Volumes",
-                                   "Healthcheck", "Tty", "OpenStdin") if cfg.get(k) is not None},
-        "Image": image or cfg.get("Image", ""),
-        "HostConfig": d.get("HostConfig", {}),
-    }
-    networks = (d.get("NetworkSettings", {}).get("Networks") or {})
-    if networks:
-        first = next(iter(networks))
-        body["NetworkingConfig"] = {"EndpointsConfig": {first: {
-            "Aliases": [a for a in (networks[first].get("Aliases") or []) if a != d["Id"][:12]],
-        }}}
-
-    backup = f"{name}-old-helmsman"
-    on_progress(f"Stopping {name} …")
-    await client().post(f"/containers/{cid}/stop", params={"t": 15})
-    await client().post(f"/containers/{cid}/rename", params={"name": backup})
-    try:
-        on_progress(f"Creating new {name} …")
-        r = await client().post("/containers/create", params={"name": name}, json=body)
-        if r.status_code >= 400:
-            raise RuntimeError(r.json().get("message", r.text)[:300])
-        new_id = r.json()["Id"]
-        # attach remaining networks before start
-        for net, netcfg in list(networks.items())[1:]:
-            await client().post(f"/networks/{net}/connect", json={
-                "Container": new_id,
-                "EndpointConfig": {"Aliases": [a for a in (netcfg.get("Aliases") or [])
-                                               if a != d["Id"][:12]]}})
-        r = await client().post(f"/containers/{new_id}/start")
-        if r.status_code >= 400:
-            raise RuntimeError(r.json().get("message", r.text)[:300])
-        on_progress("Removing old container …")
-        await client().delete(f"/containers/{backup}", params={"force": "true"})
-        return new_id[:12]
-    except Exception:
-        on_progress("⚠ failed — rolling back to previous container")
-        try:
-            r = await client().get(f"/containers/{name}/json")
-            if r.status_code == 200:
-                await client().delete(f"/containers/{name}", params={"force": "true"})
-        except Exception:
-            pass
-        await client().post(f"/containers/{backup}/rename", params={"name": name})
-        await client().post(f"/containers/{name}/start")
-        raise
 
 
 async def system_df() -> dict:

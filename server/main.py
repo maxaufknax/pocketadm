@@ -695,6 +695,18 @@ async def ignore_update(body: IgnoreBody):
     return {"ok": True}
 
 
+class HoldBody(BaseModel):
+    image: str
+
+
+@app.post("/api/updates/offer-again", dependencies=[authed])
+async def offer_again(body: HoldBody):
+    """Offer the version somebody rolled back from after all."""
+    snapshots.hold(body.image, "")
+    updates._cache["time"] = 0
+    return {"ok": True}
+
+
 class ExplainBody(BaseModel):
     subject: str
     kind: str = "docker"
@@ -713,7 +725,7 @@ async def explain(body: ExplainBody):
 
 @app.get("/api/snapshots", dependencies=[authed])
 async def snapshots_index():
-    return {"snapshots": snapshots.list_snapshots()}
+    return {"snapshots": await snapshots.listing()}
 
 
 @app.post("/api/snapshots/{snap_id}/rollback", dependencies=[authed])
@@ -2099,19 +2111,16 @@ async def maintenance_prune_images():
     stopped containers stay: their container still refers to them."""
     async def work(job: jobs.Job) -> None:
         job.log("Looking for images no container uses …")
-        r = await dockerapi.client().post("/images/prune",
-                                          params={"filters": json.dumps({"dangling": ["false"]})},
-                                          timeout=600)
-        if r.status_code >= 400:
-            raise RuntimeError(r.text[:300])
-        data = r.json()
-        removed = len(data.get("ImagesDeleted") or [])
-        freed = data.get("SpaceReclaimed") or 0
-        job.log(f"Removed {removed} image layers, freed {freed / 1e9:.2f} GB.")
-        audit.record("maintenance", target="images", detail=f"freed {freed / 1e9:.2f} GB")
+        done = await snapshots.remove_unused_images(job.log)
+        freed = f"{done['freed'] / 1e9:.2f} GB"
+        job.log(f"Removed {done['removed']} image{'s' if done['removed'] != 1 else ''}, freed {freed}.")
+        if done["restore_points"]:
+            job.log(f"Kept {done['restore_points']} restore points of earlier updates "
+                    "(Health → Updates lists them, each can be deleted there).")
+        audit.record("maintenance", target="images", detail=f"freed {freed}")
         job.finish(True, "✓ Done")
 
-    job = jobs.start("Remove unused images", "maintenance", work)
+    job = jobs.running("Remove unused images") or jobs.start("Remove unused images", "maintenance", work)
     return {"job_id": job.id}
 
 

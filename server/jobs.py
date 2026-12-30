@@ -136,6 +136,12 @@ def start(title: str, kind: str, work: Callable[[Job], Awaitable[None]]) -> Job:
     return job
 
 
+def running(title: str) -> Job | None:
+    """The job of this title that is still going, so a second tap (or a second
+    device) follows it instead of doing the same work twice."""
+    return next((j for j in _jobs.values() if j.title == title and j.status == "running"), None)
+
+
 def get(job_id: str) -> Job | None:
     return _jobs.get(job_id)
 
